@@ -14,8 +14,44 @@ glyphs keep their natural advances and subpixel positions like in
 browsers, while symmetric smoothing is still picked by the effective
 pixel size and the gasp table.
 
+The GDI font database, which is still used on Windows 7, 8 and Windows 10
+before 1709, hands fonts to DirectWrite only with a scale or a vertical
+or no hinting preference, so pick DirectWrite there for every font as
+well unless it is turned off.
+
+diff --git a/src/gui/text/windows/qwindowsfontdatabase.cpp b/src/gui/text/windows/qwindowsfontdatabase.cpp
+index c2d4107..cd97c20 100644
+--- a/src/gui/text/windows/qwindowsfontdatabase.cpp
++++ b/src/gui/text/windows/qwindowsfontdatabase.cpp
+@@ -43,21 +43,15 @@ static inline bool useDirectWrite(QFont::HintingPreference hintingPreference,
+                                   const QString &familyName = QString(),
+                                   bool isColorFont = false)
+ {
++    Q_UNUSED(hintingPreference);
++    Q_UNUSED(familyName);
++    Q_UNUSED(isColorFont);
++
+     const unsigned options = QWindowsFontDatabase::fontOptions();
+     if (Q_UNLIKELY(options & QWindowsFontDatabase::DontUseDirectWriteFonts))
+         return false;
+ 
+-    // At some scales, GDI will misrender the MingLiU font, so we force use of
+-    // DirectWrite to work around the issue.
+-    if (Q_UNLIKELY(familyName.startsWith("MingLiU"_L1)))
+-        return true;
+-
+-    if (isColorFont)
+-        return (options & QWindowsFontDatabase::DontUseColorFonts) == 0;
+-
+-    return hintingPreference == QFont::PreferNoHinting
+-        || hintingPreference == QFont::PreferVerticalHinting
+-        || (!qFuzzyCompare(qApp->devicePixelRatio(), 1.0) && hintingPreference == QFont::PreferDefaultHinting);
++    return true;
+ }
+ #endif // !QT_NO_DIRECTWRITE
+ 
 diff --git a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
-index ad3efa99591..a7f571aba05 100644
+index ad3efa9..a7f571a 100644
 --- a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
 +++ b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
 @@ -167,12 +167,8 @@ static DWRITE_MEASURING_MODE renderModeToMeasureMode(DWRITE_RENDERING_MODE rende
