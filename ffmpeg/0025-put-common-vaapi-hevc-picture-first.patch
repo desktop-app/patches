@@ -1,0 +1,29 @@
+Subject: Put the common VA-API HEVC picture first
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/aba02c1927e50ebc6d851938351a989897049be7
+release/8.1: https://github.com/FFmpeg/FFmpeg/commit/a9304f7413e7880b6f9f4c9d912509d67e69d2ce
+0008 passes the start of the codec-private object to the common VA-API cleanup.
+See https://github.com/desktop-app/patches/issues/276.
+
+diff --git a/libavcodec/vaapi_hevc.c b/libavcodec/vaapi_hevc.c
+index 878f7965..3d0f6632 100644
+--- a/libavcodec/vaapi_hevc.c
++++ b/libavcodec/vaapi_hevc.c
+@@ -32,6 +32,8 @@
+ #include "hevc/hevcdec.h"
+ 
+ typedef struct VAAPIDecodePictureHEVC {
++    VAAPIDecodePicture pic;
++
+ #if VA_CHECK_VERSION(1, 2, 0)
+     VAPictureParameterBufferHEVCExtension pic_param;
+     VASliceParameterBufferHEVCExtension last_slice_param;
+@@ -41,8 +43,6 @@ typedef struct VAAPIDecodePictureHEVC {
+ #endif
+     const uint8_t *last_buffer;
+     size_t         last_size;
+-
+-    VAAPIDecodePicture pic;
+ } VAAPIDecodePictureHEVC;
+ 
+ static void init_vaapi_pic(VAPictureHEVC *va_pic)
