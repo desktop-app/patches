@@ -1,0 +1,30 @@
+Subject: Reject hardware MJPEG frames without a start marker
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/f58a6776546567367baf5223df9ffbfd289299f8
+release/8.1: https://github.com/FFmpeg/FFmpeg/commit/c12ed238866ab57c9e02969231f7dc9786f04f91
+Applies after the MJPEG picture ownership change in 0026.
+
+diff --git a/libavcodec/mjpegdec.c b/libavcodec/mjpegdec.c
+index d0542b77..434cad66 100644
+--- a/libavcodec/mjpegdec.c
++++ b/libavcodec/mjpegdec.c
+@@ -820,6 +820,10 @@ int ff_mjpeg_decode_sof(MJpegDecodeContext *s)
+ 
+     if (s->avctx->hwaccel) {
+         const FFHWAccel *hwaccel = ffhwaccel(s->avctx->hwaccel);
++        if (!s->raw_image_buffer) {
++            av_log(s->avctx, AV_LOG_ERROR, "SOF without SOI\n");
++            return AVERROR_INVALIDDATA;
++        }
+ 
+         /* A previous frame may have been aborted before its end_frame call,
+          * leaving the private data behind. */
+@@ -2416,6 +2420,8 @@ int ff_mjpeg_decode_frame_from_buf(AVCodecContext *avctx, AVFrame *frame,
+     s->total_ls_decoded_height = 0;
+ 
+     s->buf_size = buf_size;
++    s->raw_image_buffer      = NULL;
++    s->raw_image_buffer_size = 0;
+ 
+     av_exif_free(&s->exif_metadata);
+     av_freep(&s->stereo3d);
