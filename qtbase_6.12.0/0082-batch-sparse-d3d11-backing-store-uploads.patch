@@ -1,0 +1,49 @@
+--- a/src/gui/painting/qbackingstoredefaultcompositor.cpp
++++ b/src/gui/painting/qbackingstoredefaultcompositor.cpp
+@@ -116,12 +116,38 @@
+         }
+         resourceUpdates->uploadTexture(m_texture.get(), image);
+     } else {
+-        QRect imageRect = image.rect();
+-        QRect rect = dirtyRegion.boundingRect() & imageRect;
+-        QRhiTextureSubresourceUploadDescription subresDesc(image);
+-        subresDesc.setSourceTopLeft(rect.topLeft());
+-        subresDesc.setSourceSize(rect.size());
+-        subresDesc.setDestinationTopLeft(rect.topLeft());
+-        QRhiTextureUploadDescription uploadDesc(QRhiTextureUploadEntry(0, 0, subresDesc));
+-        resourceUpdates->uploadTexture(m_texture.get(), uploadDesc);
++        const QRect bounds = dirtyRegion.boundingRect().intersected(image.rect());
++        if (bounds.isEmpty())
++            return m_texture.get();
++
++        const auto entryFor = [&image](const QRect &rect) {
++            QRhiTextureSubresourceUploadDescription subres(image);
++            subres.setSourceTopLeft(rect.topLeft());
++            subres.setSourceSize(rect.size());
++            subres.setDestinationTopLeft(rect.topLeft());
++            return QRhiTextureUploadEntry(0, 0, subres);
++        };
++
++        if (rhi->backend() == QRhi::D3D11 && dirtyRegion.rectCount() > 1) {
++            const QRegion region = dirtyRegion.intersected(image.rect());
++            constexpr int maxRects = 32;
++            if (region.rectCount() > 1 && region.rectCount() <= maxRects) {
++                qint64 area = 0;
++                for (const QRect &rect : region)
++                    area += qint64(rect.width()) * rect.height();
++
++                // Batch sparse damage when a single upload would copy mostly unchanged pixels.
++                if (2 * area < qint64(bounds.width()) * bounds.height()) {
++                    QVarLengthArray<QRhiTextureUploadEntry, maxRects> entries;
++                    for (const QRect &rect : region)
++                        entries.append(entryFor(rect));
++                    QRhiTextureUploadDescription upload;
++                    upload.setEntries(entries.cbegin(), entries.cend());
++                    resourceUpdates->uploadTexture(m_texture.get(), upload);
++                    return m_texture.get();
++                }
++            }
++        }
++
++        resourceUpdates->uploadTexture(m_texture.get(), entryFor(bounds));
+     }
