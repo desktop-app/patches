@@ -1,0 +1,97 @@
+diff --git a/src/gui/kernel/qguiapplication.cpp b/src/gui/kernel/qguiapplication.cpp
+index 64fc3679922..e81cb43c7dc 100644
+--- a/src/gui/kernel/qguiapplication.cpp
++++ b/src/gui/kernel/qguiapplication.cpp
+@@ -3392,6 +3392,7 @@ void QGuiApplicationPrivate::processScreenGeometryChange(QWindowSystemInterfaceP
+         // in the QWSI layer, so we don't need to call updateGeometry() here.
+         s->d_func()->geometry = e->geometry;
+         s->d_func()->availableGeometry = e->availableGeometry;
++        s->d_func()->logicalDpi = QHighDpiScaling::logicalDpi(s);
+ 
+         s->d_func()->updatePrimaryOrientation();
+     }
+@@ -3413,7 +3414,7 @@ void QGuiApplicationPrivate::processScreenLogicalDotsPerInchChange(QWindowSystem
+     {
+         QScreen *s = e->screen.data();
+         QScreenPrivate::UpdateEmitter updateEmitter(s);
+-        s->d_func()->logicalDpi = QDpi(e->dpiX, e->dpiY);
++        s->d_func()->logicalDpi = QHighDpiScaling::logicalDpi(s);
+         s->d_func()->updateGeometry();
+     }
+ 
+diff --git a/src/gui/kernel/qhighdpiscaling.cpp b/src/gui/kernel/qhighdpiscaling.cpp
+index 15a9afa337e..eb3dc230b39 100644
+--- a/src/gui/kernel/qhighdpiscaling.cpp
++++ b/src/gui/kernel/qhighdpiscaling.cpp
+@@ -569,6 +569,7 @@ void QHighDpiScaling::setScreenFactor(QScreen *screen, qreal factor)
+     else
+         QHighDpiScaling::m_namedScreenScaleFactors.insert(name, factor);
+ 
++    screen->d_func()->logicalDpi = QHighDpiScaling::logicalDpi(screen);
+     screen->d_func()->updateGeometry();
+ }
+ 
+diff --git a/src/gui/kernel/qhighdpiscaling_p.h b/src/gui/kernel/qhighdpiscaling_p.h
+index 938f682d007..3adb491ba97 100644
+--- a/src/gui/kernel/qhighdpiscaling_p.h
++++ b/src/gui/kernel/qhighdpiscaling_p.h
+@@ -17,6 +17,7 @@
+ //
+ 
+ #include <QtGui/private/qtguiglobal_p.h>
++#include <QtGui/qpa/qplatformscreen.h>
+ #include <QtCore/qlist.h>
+ #include <QtCore/qloggingcategory.h>
+ #include <QtCore/qmargins.h>
+@@ -344,7 +345,7 @@ public:
+     static inline QPoint mapPositionToNative(const QPoint &pos, const QPlatformScreen *) { return pos; }
+     static inline QPointF mapPositionToGlobal(const QPointF &pos, const QPoint &, const QWindow *) { return pos; }
+     static inline QPointF mapPositionFromGlobal(const QPointF &pos, const QPoint &, const QWindow *) { return pos; }
+-    static inline QDpi logicalDpi(const QScreen *) { return QDpi(-1,-1); }
++    static inline QDpi logicalDpi(const QScreen *screen) { return QPlatformScreen::overrideDpi(screen->handle()->logicalDpi()); }
+     static inline qreal roundScaleFactor(qreal) { return 1.0; }
+ };
+ 
+diff --git a/src/gui/kernel/qscreen.cpp b/src/gui/kernel/qscreen.cpp
+index 122f0f192fb..5d4e654020f 100644
+--- a/src/gui/kernel/qscreen.cpp
++++ b/src/gui/kernel/qscreen.cpp
+@@ -235,8 +235,6 @@ qreal QScreen::physicalDotsPerInch() const
+ qreal QScreen::logicalDotsPerInchX() const
+ {
+     Q_D(const QScreen);
+-    if (QHighDpiScaling::isActive())
+-        return QHighDpiScaling::logicalDpi(this).first;
+     return d->logicalDpi.first;
+ }
+ 
+@@ -251,8 +249,6 @@ qreal QScreen::logicalDotsPerInchX() const
+ qreal QScreen::logicalDotsPerInchY() const
+ {
+     Q_D(const QScreen);
+-    if (QHighDpiScaling::isActive())
+-        return QHighDpiScaling::logicalDpi(this).second;
+     return d->logicalDpi.second;
+ }
+ 
+@@ -271,7 +267,7 @@ qreal QScreen::logicalDotsPerInchY() const
+ qreal QScreen::logicalDotsPerInch() const
+ {
+     Q_D(const QScreen);
+-    QDpi dpi = QHighDpiScaling::isActive() ? QHighDpiScaling::logicalDpi(this) : d->logicalDpi;
++    QDpi dpi = d->logicalDpi;
+     return (dpi.first + dpi.second) * qreal(0.5);
+ }
+ 
+diff --git a/src/gui/kernel/qwindowsysteminterface.cpp b/src/gui/kernel/qwindowsysteminterface.cpp
+index 8876cf8225c..f1828870120 100644
+--- a/src/gui/kernel/qwindowsysteminterface.cpp
++++ b/src/gui/kernel/qwindowsysteminterface.cpp
+@@ -726,6 +726,7 @@ void QWindowSystemInterface::handleScreenAdded(QPlatformScreen *platformScreen,
+ 
+     QGuiApplicationPrivate::resetCachedDevicePixelRatio();
+     QHighDpiScaling::updateHighDpiScaling();
++    screen->d_func()->logicalDpi = QHighDpiScaling::logicalDpi(screen);
+     screen->d_func()->updateGeometry();
+ 
+     emit qGuiApp->screenAdded(screen);
