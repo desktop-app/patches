@@ -22,7 +22,8 @@ Standard smoothing has no glyphs of its own either: the grayscale masks
 are made from ClearType renders with qGray, a luminance weighting that
 counts the left third of a pixel twice as much as the right one. With
 IDWriteFactory2, render them with DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-which takes the 1x1 texture.
+which takes the 1x1 texture, and measure their bounds with the same
+analysis rather than a ClearType one.
 
 diff --git a/src/gui/text/windows/qwindowsfontdatabase.cpp b/src/gui/text/windows/qwindowsfontdatabase.cpp
 index 3a1f9557574..c2d4107f8ca 100644
@@ -51,7 +52,7 @@ index 2c5f8f63c8b..489d3f30775 100644
      HDC hdc = 0;
  #if QT_CONFIG(directwrite)
 diff --git a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
-index 2ee1d6e96b1..b69906458de 100644
+index 2ee1d6e96b1..c3a5d3bdf94 100644
 --- a/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
 +++ b/src/gui/text/windows/qwindowsfontenginedirectwrite.cpp
 @@ -228,9 +228,16 @@ bool QWindowsFontEngineDirectWrite::useSymmetricAntialiasing() const
@@ -131,6 +132,15 @@ index 2ee1d6e96b1..b69906458de 100644
                      0.0, 0.0,
                      &glyphAnalysis
                      );
+@@ -1697,7 +1711,7 @@ QImage QWindowsFontEngineDirectWrite::imageForGlyph(glyph_t t,
+     if (SUCCEEDED(hr)) {
+         QRect rect = paintGraphBounds(t, transform);
+         if (rect.isEmpty())
+-            rect = alphaTextureBounds(t, transform);
++            rect = alphaTextureBounds(t, transform, grayscale);
+         if (rect.isEmpty())
+             rect = colorBitmapBounds(t, transform);
+ 
 @@ -1750,7 +1764,9 @@ QImage QWindowsFontEngineDirectWrite::imageForGlyph(glyph_t t,
                             a,
                             glyphAnalysis.Get(),
@@ -171,10 +181,64 @@ index 2ee1d6e96b1..b69906458de 100644
                  for (int y = 0; y < height; ++y) {
                      uint *dest = reinterpret_cast<uint *>(destination->scanLine(y));
                      BYTE *src = alphaValues + width * y;
+@@ -1941,7 +1955,8 @@ QString QWindowsFontEngineDirectWrite::fontNameSubstitute(const QString &familyN
+ }
+ 
+ QRect QWindowsFontEngineDirectWrite::alphaTextureBounds(glyph_t glyph,
+-                                                        const DWRITE_MATRIX &transform)
++                                                        const DWRITE_MATRIX &transform,
++                                                        bool grayscale)
+ {
+     UINT16 glyphIndex = glyph;
+     FLOAT glyphAdvance = 0;
+@@ -1969,6 +1984,7 @@ QRect QWindowsFontEngineDirectWrite::alphaTextureBounds(glyph_t glyph,
+     ComPtr<IDWriteFactory2> factory2 = nullptr;
+     HRESULT hr = m_fontEngineData->directWriteFactory->QueryInterface(__uuidof(IDWriteFactory2),
+                                                                       &factory2);
++    grayscale = grayscale && SUCCEEDED(hr) && renderMode != DWRITE_RENDERING_MODE_ALIASED;
+ 
+     ComPtr<IDWriteGlyphRunAnalysis> glyphAnalysis;
+     if (SUCCEEDED(hr)) {
+@@ -1978,7 +1994,8 @@ QRect QWindowsFontEngineDirectWrite::alphaTextureBounds(glyph_t glyph,
+             renderMode,
+             measureMode,
+             gridFitMode,
+-            DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
++            grayscale ? DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE
++                      : DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+             0.0, 0.0,
+             &glyphAnalysis
+             );
+@@ -1997,6 +2014,7 @@ QRect QWindowsFontEngineDirectWrite::alphaTextureBounds(glyph_t glyph,
+     if (SUCCEEDED(hr)) {
+         RECT rect;
+         hr = glyphAnalysis->GetAlphaTextureBounds(renderMode == DWRITE_RENDERING_MODE_ALIASED
++                                                          || grayscale
+                                                       ? DWRITE_TEXTURE_ALIASED_1x1
+                                                       : DWRITE_TEXTURE_CLEARTYPE_3x1,
+                                                   &rect);
+@@ -2093,7 +2111,7 @@ glyph_metrics_t QWindowsFontEngineDirectWrite::alphaMapBoundingBox(glyph_t glyph
+ 
+     // Then try general approach (works with regular truetype glyphs as well as COLRv0)
+     if (rect.isEmpty())
+-        rect = alphaTextureBounds(glyph, transform);
++        rect = alphaTextureBounds(glyph, transform, format != Format_A32 && format != Format_ARGB);
+ 
+     // If this fails, we check if it is an embedded color bitmap
+     if (rect.isEmpty())
 diff --git a/src/gui/text/windows/qwindowsfontenginedirectwrite_p.h b/src/gui/text/windows/qwindowsfontenginedirectwrite_p.h
-index c9f05fecd51..cf50f353829 100644
+index c9f05fecd51..bb0b4de5d3e 100644
 --- a/src/gui/text/windows/qwindowsfontenginedirectwrite_p.h
 +++ b/src/gui/text/windows/qwindowsfontenginedirectwrite_p.h
+@@ -130,7 +130,7 @@ private:
+ #endif
+ 
+     QRect paintGraphBounds(glyph_t glyph, const DWRITE_MATRIX &transform) const;
+-    QRect alphaTextureBounds(glyph_t glyph, const DWRITE_MATRIX &transform);
++    QRect alphaTextureBounds(glyph_t glyph, const DWRITE_MATRIX &transform, bool grayscale);
+     QRect colorBitmapBounds(glyph_t glyph, const DWRITE_MATRIX &transform);
+     bool renderColr0GlyphRun(QImage *image,
+                              const DWRITE_COLOR_GLYPH_RUN *colorGlyphRun,
 @@ -151,7 +151,8 @@ private:
                           const QFixedPoint &subPixelPosition,
                           int margin,
