@@ -1,8 +1,8 @@
 diff --git a/src/gui/kernel/qguiapplication_platform.h b/src/gui/kernel/qguiapplication_platform.h
-index 98e19427ae7..eddc92d886c 100644
+index ae7bfab50..7b88acc58 100644
 --- a/src/gui/kernel/qguiapplication_platform.h
 +++ b/src/gui/kernel/qguiapplication_platform.h
-@@ -21,6 +21,7 @@
+@@ -22,6 +22,7 @@
  #if QT_CONFIG(xcb)
  typedef struct _XDisplay Display;
  struct xcb_connection_t;
@@ -10,7 +10,7 @@ index 98e19427ae7..eddc92d886c 100644
  #endif
  
  #if QT_CONFIG(wayland)
-@@ -59,6 +60,7 @@ struct Q_GUI_EXPORT QX11Application
+@@ -65,6 +66,7 @@ struct Q_GUI_EXPORT QX11Application
      QT_DECLARE_NATIVE_INTERFACE(QX11Application, 1, QGuiApplication)
      virtual Display *display() const = 0;
      virtual xcb_connection_t *connection() const = 0;
@@ -19,10 +19,10 @@ index 98e19427ae7..eddc92d886c 100644
  #endif
  
 diff --git a/src/plugins/platforms/offscreen/qoffscreenintegration_x11.h b/src/plugins/platforms/offscreen/qoffscreenintegration_x11.h
-index 7b2ad6e1ce0..dfe7f1fbf73 100644
+index 9ce3198bc..dea54a44d 100644
 --- a/src/plugins/platforms/offscreen/qoffscreenintegration_x11.h
 +++ b/src/plugins/platforms/offscreen/qoffscreenintegration_x11.h
-@@ -34,6 +34,7 @@ public:
+@@ -35,6 +35,7 @@ public:
  #if QT_CONFIG(xcb)
      Display *display() const override;
      xcb_connection_t *connection() const override { return nullptr; }
@@ -31,10 +31,10 @@ index 7b2ad6e1ce0..dfe7f1fbf73 100644
      QScopedPointer<QOffscreenX11Connection> m_connection;
  };
 diff --git a/src/plugins/platforms/wayland/qwaylandinputdevice_p.h b/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
-index bcaf025840d..be672ffabab 100644
+index 4b8ea8fda..c12fd6e71 100644
 --- a/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
 +++ b/src/plugins/platforms/wayland/qwaylandinputdevice_p.h
-@@ -271,6 +271,7 @@ public:
+@@ -282,6 +282,7 @@ public:
      struct ::wl_keyboard *wl_keyboard() { return QtWayland::wl_keyboard::object(); }
  
  #if QT_CONFIG(xkbcommon)
@@ -43,10 +43,10 @@ index bcaf025840d..be672ffabab 100644
          return QXkbCommon::keysymToQtKey(keysym, modifiers, state, code);
      }
 diff --git a/src/plugins/platforms/xcb/qxcbkeyboard.h b/src/plugins/platforms/xcb/qxcbkeyboard.h
-index 9528b8a7e47..30ac14808f8 100644
+index febc2658b..f6b26a944 100644
 --- a/src/plugins/platforms/xcb/qxcbkeyboard.h
 +++ b/src/plugins/platforms/xcb/qxcbkeyboard.h
-@@ -49,6 +49,8 @@ public:
+@@ -50,6 +50,8 @@ public:
  
      void handleStateChanges(xkb_state_component changedComponents);
  
@@ -56,10 +56,10 @@ index 9528b8a7e47..30ac14808f8 100644
      void handleKeyEvent(xcb_window_t sourceWindow, QEvent::Type type, xcb_keycode_t code,
                          quint16 state, xcb_timestamp_t time, bool fromSendEvent);
 diff --git a/src/plugins/platforms/xcb/qxcbnativeinterface.cpp b/src/plugins/platforms/xcb/qxcbnativeinterface.cpp
-index 06f5241d8c0..03bb8c331b0 100644
+index b6ea3756c..0d289de39 100644
 --- a/src/plugins/platforms/xcb/qxcbnativeinterface.cpp
 +++ b/src/plugins/platforms/xcb/qxcbnativeinterface.cpp
-@@ -4,6 +4,7 @@
+@@ -5,6 +5,7 @@
  #include "qxcbnativeinterface.h"
  
  #include "qxcbcursor.h"
@@ -67,7 +67,7 @@ index 06f5241d8c0..03bb8c331b0 100644
  #include "qxcbscreen.h"
  #include "qxcbwindow.h"
  #include "qxcbintegration.h"
-@@ -345,6 +346,14 @@ xcb_connection_t *QXcbNativeInterface::connection() const
+@@ -346,6 +347,14 @@ xcb_connection_t *QXcbNativeInterface::connection() const
      return integration->connection()->xcb_connection();
  }
  
@@ -81,12 +81,12 @@ index 06f5241d8c0..03bb8c331b0 100644
 +
  void *QXcbNativeInterface::atspiBus()
  {
-     QXcbIntegration *integration = static_cast<QXcbIntegration *>(QGuiApplicationPrivate::platformIntegration());
+     QXcbIntegration *integration = QXcbIntegration::instance();
 diff --git a/src/plugins/platforms/xcb/qxcbnativeinterface.h b/src/plugins/platforms/xcb/qxcbnativeinterface.h
-index 45be5c7ef4c..5e9b729405a 100644
+index 0542a45c7..a05b16eed 100644
 --- a/src/plugins/platforms/xcb/qxcbnativeinterface.h
 +++ b/src/plugins/platforms/xcb/qxcbnativeinterface.h
-@@ -78,6 +78,7 @@ public:
+@@ -79,6 +79,7 @@ public:
  
      Display *display() const override;
      xcb_connection_t *connection() const override;

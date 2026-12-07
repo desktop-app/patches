@@ -15,10 +15,10 @@ on. A denied allocation takes the existing "too big, ignoring" fallback, and
 AssumeTrustedSource documents stay exempt as from the nesting limit.
 
 diff --git a/src/svg/qsvgdocument.cpp b/src/svg/qsvgdocument.cpp
-index 69a14f3d..a6ec9bf1 100644
+index 3715b8d..b33abc7 100644
 --- a/src/svg/qsvgdocument.cpp
 +++ b/src/svg/qsvgdocument.cpp
-@@ -32,6 +32,8 @@ QSvgDocument::QSvgDocument(QtSvg::Options options, QtSvg::AnimatorType type)
+@@ -28,6 +28,8 @@ QSvgDocument::QSvgDocument(QtSvg::Options options, QtSvg::AnimatorType type)
      , m_options(options)
  {
      m_states.trustedSource = m_options.testFlag(QtSvg::AssumeTrustedSource);
@@ -27,7 +27,7 @@ index 69a14f3d..a6ec9bf1 100644
      bool animationEnabled = !m_options.testFlag(QtSvg::DisableAnimations);
      switch (type) {
          case QtSvg::AnimatorType::Automatic:
-@@ -258,6 +260,7 @@ void QSvgDocument::draw(QPainter *p, const QRectF &bounds)
+@@ -254,6 +256,7 @@ void QSvgDocument::draw(QPainter *p, const QRectF &bounds)
      if (displayMode() == QSvgNode::NoneMode)
          return;
  
@@ -35,7 +35,7 @@ index 69a14f3d..a6ec9bf1 100644
      p->save();
      //sets default style on the painter
      //### not the most optimal way
-@@ -286,6 +289,7 @@ void QSvgDocument::draw(QPainter *p, const QString &id,
+@@ -282,6 +285,7 @@ void QSvgDocument::draw(QPainter *p, const QString &id,
      if (node->displayMode() == QSvgNode::NoneMode)
          return;
  
@@ -44,7 +44,7 @@ index 69a14f3d..a6ec9bf1 100644
  
      const QRectF elementBounds = node->bounds(this);
 diff --git a/src/svg/qsvgdocument_p.h b/src/svg/qsvgdocument_p.h
-index ee064bbc..3b207652 100644
+index 13e4be5..d5af974 100644
 --- a/src/svg/qsvgdocument_p.h
 +++ b/src/svg/qsvgdocument_p.h
 @@ -100,6 +100,8 @@ public:
@@ -57,18 +57,18 @@ index ee064bbc..3b207652 100644
      void mapSourceToTarget(QPainter *p, const QRectF &targetRect, const QRectF &sourceRect = QRectF());
  private:
 @@ -119,6 +121,7 @@ private:
-     bool  m_animated;
-     int   m_fps;
+     bool  m_animated{false};
+     int   m_fps{30};
  
 +    QSvgRenderBudget m_renderBudget;
      QSvgExtraStates m_states;
  
      const QtSvg::Options m_options;
 diff --git a/src/svg/qsvgnode.cpp b/src/svg/qsvgnode.cpp
-index d24efaf0..79f812dc 100644
+index dd6b58a..41ab39d 100644
 --- a/src/svg/qsvgnode.cpp
 +++ b/src/svg/qsvgnode.cpp
-@@ -72,7 +72,7 @@ void QSvgNode::draw(QPainter *p, QSvgExtraStates &states)
+@@ -70,7 +70,7 @@ void QSvgNode::draw(QPainter *p, QSvgExtraStates &states)
              p->setTransform(xf);
              QRectF boundsRect = xf.mapRect(filterNode->filterRegion(localRect));
              QImage proxy = drawIntoBuffer(p, states, boundsRect.toRect());
@@ -77,7 +77,7 @@ index d24efaf0..79f812dc 100644
              if (maskNode && maskNode->type() == QSvgNode::Mask) {
                  boundsRect = QRectF(proxy.offset(), proxy.size());
                  localRect = p->transform().inverted().mapRect(boundsRect);
-@@ -157,7 +157,8 @@ void QSvgNode::drawWithMask(QPainter *p, QSvgExtraStates &states, const QImage &
+@@ -155,7 +155,8 @@ void QSvgNode::drawWithMask(QPainter *p, QSvgExtraStates &states, const QImage &
  QImage QSvgNode::drawIntoBuffer(QPainter *p, QSvgExtraStates &states, const QRect &boundsRect)
  {
      QImage proxy;
@@ -87,7 +87,7 @@ index d24efaf0..79f812dc 100644
          qCWarning(lcSvgDraw) << "The requested buffer size is too big, ignoring";
          return proxy;
      }
-@@ -295,6 +296,7 @@ QRectF QSvgNode::bounds(const QSvgDocument *doc) const
+@@ -293,6 +294,7 @@ QRectF QSvgNode::bounds(const QSvgDocument *doc) const
      QPainter p(&dummy);
      initPainter(&p);
      QSvgExtraStates states(doc);
@@ -96,7 +96,7 @@ index d24efaf0..79f812dc 100644
      if (parent())
          parent()->applyStyleRecursive(&p, states);
 diff --git a/src/svg/qsvgstructure.cpp b/src/svg/qsvgstructure.cpp
-index 1439d3a2..ee63acb3 100644
+index e6efc7b..3cd982e 100644
 --- a/src/svg/qsvgstructure.cpp
 +++ b/src/svg/qsvgstructure.cpp
 @@ -19,8 +19,11 @@
@@ -111,7 +111,7 @@ index 1439d3a2..ee63acb3 100644
  #include <QtCore/qstringview.h>
  #include <QtCore/private/qoffsetstringarray_p.h>
  
-@@ -476,7 +479,64 @@ void QSvgMarker::drawHelper(const QSvgNode *node, QPainter *p,
+@@ -478,7 +481,64 @@ void QSvgMarker::drawHelper(const QSvgNode *node, QPainter *p,
      }
  }
  
@@ -177,7 +177,7 @@ index 1439d3a2..ee63acb3 100644
  {
      QRectF localFilterRegion = m_rect.resolveRelativeLengths(bounds, m_filterUnits);
      QRect globalFilterRegion = p->transform().mapRect(localFilterRegion).toRect();
-@@ -486,14 +546,21 @@ QImage QSvgFilterContainer::applyFilter(const QImage &buffer, QPainter *p, const
+@@ -488,14 +548,21 @@ QImage QSvgFilterContainer::applyFilter(const QImage &buffer, QPainter *p, const
          return buffer;
  
      QImage proxy;
@@ -206,7 +206,7 @@ index 1439d3a2..ee63acb3 100644
  
      QMap<QString, QImage> buffers;
      buffers[QStringLiteral("")] = proxy;
-@@ -510,19 +577,40 @@ QImage QSvgFilterContainer::applyFilter(const QImage &buffer, QPainter *p, const
+@@ -512,19 +579,40 @@ QImage QSvgFilterContainer::applyFilter(const QImage &buffer, QPainter *p, const
      }
  
      if (requiresSourceAlpha) {
@@ -248,7 +248,7 @@ index 1439d3a2..ee63acb3 100644
                  buffers[QStringLiteral("")] = result;
                  buffers[filter->result()] = result;
              }
-@@ -788,7 +876,7 @@ QImage QSvgMask::createMask(QPainter *p, QSvgExtraStates &states, const QRectF &
+@@ -790,7 +878,7 @@ QImage QSvgMask::createMask(QPainter *p, QSvgExtraStates &states, const QRectF &
      *globalRect = imageBound.toRectF();
  
      QImage mask;
@@ -257,7 +257,7 @@ index 1439d3a2..ee63acb3 100644
          qCWarning(lcSvgDraw) << "The requested mask size is too big, ignoring";
          return mask;
      }
-@@ -820,6 +908,7 @@ QImage QSvgMask::createMask(QPainter *p, QSvgExtraStates &states, const QRectF &
+@@ -822,6 +910,7 @@ QImage QSvgMask::createMask(QPainter *p, QSvgExtraStates &states, const QRectF &
      QSvgExtraStates maskNodeStates(states.doc());
      maskNodeStates.trustedSource = states.trustedSource;
      maskNodeStates.remainingNestedNodes = states.remainingNestedNodes;
@@ -265,27 +265,19 @@ index 1439d3a2..ee63acb3 100644
      applyStyleRecursive(&painter, maskNodeStates);
  
      // The transformation of the mask node is not relevant. What matters are the contentUnits
-@@ -946,10 +1035,15 @@ QImage QSvgPattern::patternImage(QPainter *p, QSvgExtraStates &states, const QSv
-         return QImage(); // Avoid division by zero in calculateAppliedTransform()
- 
+@@ -961,8 +1050,10 @@ QImage QSvgPattern::patternImage(QPainter *p, QSvgExtraStates &states, const QSv
      calculateAppliedTransform(t, peBoundingBox, imageSize);
--    if (states.doc()->isCalculatingImplicitViewBox())
--        return QImage(imageSize, QImage::Format_ARGB32); // dummy image to avoid endless recursion
--    else
--        return renderPattern(imageSize, std::make_pair(contentScaleFactorX, contentScaleFactorY), states);
-+    if (states.doc()->isCalculatingImplicitViewBox()) {
-+        QImage dummy; // dummy image to avoid endless recursion
-+        if (!QSvgRenderBudget::allocateImage(states, imageSize, QImage::Format_ARGB32, &dummy)) {
-+            qCWarning(lcSvgDraw) << "The requested pattern size is too big, ignoring";
+     if (states.doc()->isCalculatingImplicitViewBox()) {
+         QImage pattern; // allocate dummy image to avoid endless recursion, only size matters
+-        if (!QImageIOHandler::allocateImage(imageSize, QImage::Format_ARGB32, &pattern))
++        if (!QSvgRenderBudget::allocateImage(states, imageSize, QImage::Format_ARGB32, &pattern)) {
+             qCWarning(lcSvgDraw) << "The requested pattern size is too big, ignoring";
 +            return defaultPattern();
 +        }
-+        return dummy;
-+    }
-+    return renderPattern(imageSize, std::make_pair(contentScaleFactorX, contentScaleFactorY), states);
- }
- 
- QSvgNode::Type QSvgPattern::type() const
-@@ -964,7 +1058,7 @@ QImage QSvgPattern::renderPattern(QSize size, std::pair<qreal, qreal> scale, con
+         return pattern;
+     } else {
+         return renderPattern(imageSize, std::make_pair(contentScaleFactorX, contentScaleFactorY), states);
+@@ -981,7 +1072,7 @@ QImage QSvgPattern::renderPattern(QSize size, std::pair<qreal, qreal> scale, con
  
      // Allocate a QImage to draw the pattern in with the calculated size.
      QImage pattern;
@@ -294,7 +286,7 @@ index 1439d3a2..ee63acb3 100644
          qCWarning(lcSvgDraw) << "The requested pattern size is too big, ignoring";
          return defaultPattern();
      }
-@@ -982,6 +1076,7 @@ QImage QSvgPattern::renderPattern(QSize size, std::pair<qreal, qreal> scale, con
+@@ -999,6 +1090,7 @@ QImage QSvgPattern::renderPattern(QSize size, std::pair<qreal, qreal> scale, con
      QSvgExtraStates patternStates(states.doc());
      patternStates.trustedSource = states.trustedSource;
      patternStates.remainingNestedNodes = states.remainingNestedNodes;
@@ -303,7 +295,7 @@ index 1439d3a2..ee63acb3 100644
      applyStyleRecursive(&patternPainter, patternStates);
      patternPainter.resetTransform();
 diff --git a/src/svg/qsvgstructure_p.h b/src/svg/qsvgstructure_p.h
-index c5c3fbaa..71dc575a 100644
+index b92e569..ddcd5ef 100644
 --- a/src/svg/qsvgstructure_p.h
 +++ b/src/svg/qsvgstructure_p.h
 @@ -214,7 +214,8 @@ public:
@@ -317,7 +309,7 @@ index c5c3fbaa..71dc575a 100644
      bool supported() const;
      QRectF filterRegion(const QRectF &itemBounds) const;
 diff --git a/src/svg/qsvgstyle.cpp b/src/svg/qsvgstyle.cpp
-index ff3b8be2..2f737f80 100644
+index 78f8259..31924d9 100644
 --- a/src/svg/qsvgstyle.cpp
 +++ b/src/svg/qsvgstyle.cpp
 @@ -12,6 +12,9 @@
@@ -330,7 +322,7 @@ index ff3b8be2..2f737f80 100644
  QT_BEGIN_NAMESPACE
  
  QSvgExtraStates::QSvgExtraStates()
-@@ -33,6 +36,142 @@ QSvgExtraStates::QSvgExtraStates(const QSvgDocument *doc) : QSvgExtraStates()
+@@ -25,6 +28,142 @@ QSvgExtraStates::QSvgExtraStates(const QSvgDocument *doc) : QSvgExtraStates()
      m_doc = doc;
  }
  
@@ -474,7 +466,7 @@ index ff3b8be2..2f737f80 100644
      = default;
  
 diff --git a/src/svg/qsvgstyle_p.h b/src/svg/qsvgstyle_p.h
-index dbcb8543..577daa06 100644
+index adfbd82..6e54e84 100644
 --- a/src/svg/qsvgstyle_p.h
 +++ b/src/svg/qsvgstyle_p.h
 @@ -17,7 +17,9 @@
@@ -500,16 +492,15 @@ index dbcb8543..577daa06 100644
  
  struct Q_SVG_EXPORT QSvgExtraStates
  {
-@@ -55,6 +60,7 @@ struct Q_SVG_EXPORT QSvgExtraStates
-     int nestedUseCount = 0;
-     bool trustedSource = false;
-     quint8 remainingNestedNodes = QtSvg::renderingMaxNestedNodes;
-+    QSvgRenderBudget *renderBudget = nullptr; // owned by the document, null when trusted
-     bool vectorEffect; // true if pen is cosmetic
-     qint8 imageRendering; // QSvgQualityStyle::ImageRendering
-     bool inUse = false; // true if currently in QSvgUseNode
-@@ -63,6 +69,45 @@ private:
-     const QSvgDocument *m_doc = nullptr;
+@@ -56,12 +61,52 @@ struct Q_SVG_EXPORT QSvgExtraStates
+     bool vectorEffect{false}; // true if pen is cosmetic
+     qint8 imageRendering{0}; // QSvgQualityStyle::ImageRendering
+     bool inUse{false}; // true if currently in QSvgUseNode
++    QSvgRenderBudget *renderBudget = nullptr;
+ 
+ private:
+     QSvgExtraStates(); // private to make sure m_doc is initialized to non-null
+     const QSvgDocument *m_doc{nullptr};
  };
  
 +class Q_SVG_EXPORT QSvgRenderBudget
@@ -555,7 +546,7 @@ index dbcb8543..577daa06 100644
  {
  public:
 diff --git a/src/svg/qtsvgglobal_p.h b/src/svg/qtsvgglobal_p.h
-index 4981e473..c4f3c4d5 100644
+index 4981e47..c4f3c4d 100644
 --- a/src/svg/qtsvgglobal_p.h
 +++ b/src/svg/qtsvgglobal_p.h
 @@ -44,6 +44,11 @@ enum class OffsetRotateType : quint32 {

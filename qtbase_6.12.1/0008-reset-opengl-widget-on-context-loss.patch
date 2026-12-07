@@ -1,20 +1,20 @@
 diff --git a/src/openglwidgets/qopenglwidget.cpp b/src/openglwidgets/qopenglwidget.cpp
-index cea1498d3ed..d33de2028bc 100644
+index 0c2081e97..afe20fdd3 100644
 --- a/src/openglwidgets/qopenglwidget.cpp
 +++ b/src/openglwidgets/qopenglwidget.cpp
-@@ -594,6 +594,9 @@ public:
-     bool hasBeenComposed = false;
+@@ -596,6 +596,9 @@ public:
      bool flushPending = false;
      bool inPaintGL = false;
+     bool isViewport = false;
 +    // Trying to fix a crash on context loss.
 +    bool pendingReset = false;
 +    mutable QList<QRhiTexture *> pendingTextureDeletes;
      QOpenGLWidget::TargetBuffer currentTargetBuffer = QOpenGLWidget::LeftBuffer;
  };
  
-@@ -633,12 +636,13 @@ void QOpenGLWidgetPaintDevice::ensureActiveTarget()
-     if (!wd->initialized)
-         return;
+@@ -637,12 +640,13 @@ void QOpenGLWidgetPaintDevice::ensureActiveTarget()
+ 
+     wd->ensureRhiDependentResources();
  
 -    if (QOpenGLContext::currentContext() != wd->context)
 +    if (QOpenGLContext::currentContext() != wd->context) {
@@ -29,7 +29,7 @@ index cea1498d3ed..d33de2028bc 100644
      if (!wd->inPaintGL)
          QOpenGLContextPrivate::get(wd->context)->defaultFboRedirect = wd->fbos[wd->currentTargetBuffer]->handle();
  
-@@ -650,6 +654,13 @@ void QOpenGLWidgetPaintDevice::ensureActiveTarget()
+@@ -654,6 +658,13 @@ void QOpenGLWidgetPaintDevice::ensureActiveTarget()
  
  QWidgetPrivate::TextureData QOpenGLWidgetPrivate::texture() const
  {
@@ -43,7 +43,7 @@ index cea1498d3ed..d33de2028bc 100644
      return { wrapperTextures[QOpenGLWidget::LeftBuffer], wrapperTextures[QOpenGLWidget::RightBuffer] };
  }
  
-@@ -690,6 +701,10 @@ void QOpenGLWidgetPrivate::reset()
+@@ -694,6 +705,10 @@ void QOpenGLWidgetPrivate::reset()
      if (initialized)
          q->makeCurrent();
  
@@ -54,7 +54,7 @@ index cea1498d3ed..d33de2028bc 100644
      delete paintDevice;
      paintDevice = nullptr;
  
-@@ -714,12 +729,18 @@ void QOpenGLWidgetPrivate::resetRhiDependentResources()
+@@ -718,12 +733,18 @@ void QOpenGLWidgetPrivate::resetRhiDependentResources()
      // widget gets associated with a different QRhi, even when all OpenGL
      // contexts share resources.
  
@@ -79,7 +79,7 @@ index cea1498d3ed..d33de2028bc 100644
      }
  }
  
-@@ -729,7 +750,11 @@ void QOpenGLWidgetPrivate::recreateFbos()
+@@ -733,7 +754,11 @@ void QOpenGLWidgetPrivate::recreateFbos()
  
      emit q->aboutToResize();
  
@@ -92,7 +92,7 @@ index cea1498d3ed..d33de2028bc 100644
  
      destroyFbos();
  
-@@ -809,6 +834,9 @@ void QOpenGLWidgetPrivate::beginCompose()
+@@ -813,6 +838,9 @@ void QOpenGLWidgetPrivate::beginCompose()
      if (flushPending) {
          flushPending = false;
          q->makeCurrent();
@@ -102,7 +102,7 @@ index cea1498d3ed..d33de2028bc 100644
          static_cast<QOpenGLExtensions *>(context->functions())->flushShared();
      }
      hasBeenComposed = true;
-@@ -827,6 +855,12 @@ void QOpenGLWidgetPrivate::initialize()
+@@ -831,6 +859,12 @@ void QOpenGLWidgetPrivate::initialize()
      if (initialized)
          return;
  
@@ -115,7 +115,7 @@ index cea1498d3ed..d33de2028bc 100644
      // If no global shared context get our toplevel's context with which we
      // will share in order to make the texture usable by the underlying window's backingstore.
      QWidget *tlw = q->window();
-@@ -863,6 +897,7 @@ void QOpenGLWidgetPrivate::initialize()
+@@ -867,6 +901,7 @@ void QOpenGLWidgetPrivate::initialize()
      }
      if (Q_UNLIKELY(!context->create())) {
          qWarning("QOpenGLWidget: Failed to create context");
@@ -123,7 +123,7 @@ index cea1498d3ed..d33de2028bc 100644
          return;
      }
  
-@@ -873,6 +908,7 @@ void QOpenGLWidgetPrivate::initialize()
+@@ -877,6 +912,7 @@ void QOpenGLWidgetPrivate::initialize()
  
      if (Q_UNLIKELY(!context->makeCurrent(surface))) {
          qWarning("QOpenGLWidget: Failed to make context current");
@@ -131,7 +131,7 @@ index cea1498d3ed..d33de2028bc 100644
          return;
      }
  
-@@ -913,6 +949,9 @@ void QOpenGLWidgetPrivate::resolveSamplesForBuffer(QOpenGLWidget::TargetBuffer t
+@@ -917,6 +953,9 @@ void QOpenGLWidgetPrivate::resolveSamplesForBuffer(QOpenGLWidget::TargetBuffer t
      Q_Q(QOpenGLWidget);
      if (resolvedFbos[targetBuffer]) {
          q->makeCurrent(targetBuffer);
@@ -141,7 +141,7 @@ index cea1498d3ed..d33de2028bc 100644
          QRect rect(QPoint(0, 0), fbos[targetBuffer]->size());
          QOpenGLFramebufferObject::blitFramebuffer(resolvedFbos[targetBuffer], rect, fbos[targetBuffer], rect);
          flushPending = true;
-@@ -927,6 +966,8 @@ void QOpenGLWidgetPrivate::render()
+@@ -931,6 +970,8 @@ void QOpenGLWidgetPrivate::render()
          return;
  
      setCurrentTargetBuffer(QOpenGLWidget::LeftBuffer);
@@ -150,15 +150,18 @@ index cea1498d3ed..d33de2028bc 100644
  
      QOpenGLContext *ctx = QOpenGLContext::currentContext();
      if (!ctx) {
-@@ -1064,12 +1105,20 @@ QImage QOpenGLWidgetPrivate::grabFramebuffer(QOpenGLWidget::TargetBuffer targetB
+@@ -1068,6 +1109,9 @@ QImage QOpenGLWidgetPrivate::grabFramebuffer(QOpenGLWidget::TargetBuffer targetB
      if (!fbos[targetBuffer]) // could be completely offscreen, without ever getting a resize event
          recreateFbos();
  
 +    if (!fbos[targetBuffer])
 +        return QImage(); // Trying to fix a crash on context loss.
 +
-     if (!inPaintGL)
-         render();
+     if (!inPaintGL && !paintDevice->paintingActive()) {
+         if (isViewport) {
+             // The content comes from the scroll area's paintEvent(), routed via
+@@ -1087,8 +1131,13 @@ QImage QOpenGLWidgetPrivate::grabFramebuffer(QOpenGLWidget::TargetBuffer targetB
+     }
  
      setCurrentTargetBuffer(targetBuffer);
 +    if (!initialized)
@@ -171,7 +174,7 @@ index cea1498d3ed..d33de2028bc 100644
          resolvedFbos[targetBuffer]->bind();
      }
  
-@@ -1164,6 +1213,14 @@ QOpenGLWidget::~QOpenGLWidget()
+@@ -1184,6 +1233,14 @@ QOpenGLWidget::~QOpenGLWidget()
  
      Q_D(QOpenGLWidget);
      d->reset();
@@ -186,7 +189,7 @@ index cea1498d3ed..d33de2028bc 100644
  }
  
  /*!
-@@ -1304,7 +1361,19 @@ void QOpenGLWidget::makeCurrent()
+@@ -1324,7 +1381,19 @@ void QOpenGLWidget::makeCurrent()
      if (!d->initialized)
          return;
  
@@ -207,7 +210,7 @@ index cea1498d3ed..d33de2028bc 100644
  
      if (d->fbos[d->currentTargetBuffer]) // there may not be one if we are in reset()
          d->fbos[d->currentTargetBuffer]->bind();
-@@ -1506,6 +1575,9 @@ void QOpenGLWidget::resizeEvent(QResizeEvent *e)
+@@ -1526,6 +1595,9 @@ void QOpenGLWidget::resizeEvent(QResizeEvent *e)
          return;
  
      d->recreateFbos();

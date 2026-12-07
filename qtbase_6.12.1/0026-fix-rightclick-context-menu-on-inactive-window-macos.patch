@@ -18,10 +18,10 @@ Fix by:
 - blocking requestActivateWindow while temporary popup unwind is in progress.
 
 diff --git a/src/plugins/platforms/cocoa/qcocoawindow.h b/src/plugins/platforms/cocoa/qcocoawindow.h
-index 89a84df7..63f0bf2d 100644
+index fa9952eb7..f0f14e612 100644
 --- a/src/plugins/platforms/cocoa/qcocoawindow.h
 +++ b/src/plugins/platforms/cocoa/qcocoawindow.h
-@@ -227,6 +227,7 @@ public: // for QNSView
+@@ -225,6 +225,7 @@ public: // for QNSView
      static void closeAllPopups();
      static void setupPopupMonitor();
      static void removePopupMonitor();
@@ -29,7 +29,7 @@ index 89a84df7..63f0bf2d 100644
  
      CALayer *contentLayer() const override;
  
-@@ -282,6 +283,8 @@ public: // for QNSView
+@@ -267,6 +268,8 @@ public: // for QNSView
  
      static inline id s_globalMouseMonitor = 0;
      static inline id s_applicationActivationObserver = 0;
@@ -38,16 +38,16 @@ index 89a84df7..63f0bf2d 100644
  
  #if QT_CONFIG(vulkan)
      VkSurfaceKHR m_vulkanSurface = nullptr;
-@@ -297,4 +300,3 @@ QDebug operator<<(QDebug debug, const QCocoaWindow *window);
+@@ -282,4 +285,3 @@ QDebug operator<<(QDebug debug, const QCocoaWindow *window);
  QT_END_NAMESPACE
  
  #endif // QCOCOAWINDOW_H
 -
 diff --git a/src/plugins/platforms/cocoa/qcocoawindow.mm b/src/plugins/platforms/cocoa/qcocoawindow.mm
-index f6481ea2..3d60c661 100644
+index 4a526c9ca..edc850247 100644
 --- a/src/plugins/platforms/cocoa/qcocoawindow.mm
 +++ b/src/plugins/platforms/cocoa/qcocoawindow.mm
-@@ -1753,18 +1763,27 @@ Posted whenever an NSView object that has attached surfaces (that is,
+@@ -1917,18 +1917,27 @@ Posted whenever an NSView object that has attached surfaces (that is,
  
  void QCocoaWindow::requestActivateWindow()
  {
@@ -76,7 +76,7 @@ index f6481ea2..3d60c661 100644
      removePopupMonitor();
  }
  
-@@ -1778,6 +1797,8 @@ Posted whenever an NSView object that has attached surfaces (that is,
+@@ -1942,6 +1951,8 @@ Posted whenever an NSView object that has attached surfaces (that is,
          [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:s_applicationActivationObserver];
          s_applicationActivationObserver = nil;
      }
@@ -85,7 +85,7 @@ index f6481ea2..3d60c661 100644
  }
  
  void QCocoaWindow::setupPopupMonitor()
-@@ -1792,13 +1813,24 @@ Posted whenever an NSView object that has attached surfaces (that is,
+@@ -1956,13 +1967,24 @@ Posted whenever an NSView object that has attached surfaces (that is,
          constexpr NSEventMask mouseButtonMask = NSEventTypeLeftMouseDown | NSEventTypeLeftMouseUp
                                                  | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown
                                                  | NSEventMaskMouseMoved;
@@ -110,7 +110,7 @@ index f6481ea2..3d60c661 100644
              if (eventType == QEvent::MouseMove) {
                  if (s_windowUnderMouse) {
                      QWindow *window = s_windowUnderMouse->window();
-@@ -1810,7 +1842,20 @@ Posted whenever an NSView object that has attached surfaces (that is,
+@@ -1974,7 +1996,20 @@ Posted whenever an NSView object that has attached surfaces (that is,
                                                               buttons, button, eventType);
                  }
              } else {
@@ -132,15 +132,32 @@ index f6481ea2..3d60c661 100644
              }
          }];
      }
-@@ -1821,8 +1866,25 @@ Posted whenever an NSView object that has attached surfaces (that is,
-         s_applicationActivationObserver = [[[NSWorkspace sharedWorkspace] notificationCenter]
-                                             addObserverForName:NSWorkspaceDidActivateApplicationNotification
-                                                         object:nil queue:nil
--                                                    usingBlock:^(NSNotification *){
--            closeAllPopups();
+@@ -1985,19 +2020,33 @@ Posted whenever an NSView object that has attached surfaces (that is,
+     // simply because the user clicks into the popup, thereby activating our app. Once
+     // our app is active the observer is no longer needed, so we remove it.
+     if (!s_applicationActivationObserver) {
+-        s_applicationActivationObserver = [NSWorkspace.sharedWorkspace.notificationCenter
+-            addObserverForName:NSWorkspaceDidActivateApplicationNotification object:nil queue:NSOperationQueue.mainQueue
+-                usingBlock:^(NSNotification *notification) {
+-                    NSRunningApplication *activatedApp = notification.userInfo[NSWorkspaceApplicationKey];
+-                    if ([activatedApp isEqual:NSRunningApplication.currentApplication]) {
+-                        [NSWorkspace.sharedWorkspace.notificationCenter
+-                            removeObserver:s_applicationActivationObserver];
+-                        s_applicationActivationObserver = nil;
+-                        return;
+-                    }
+-                    closeAllPopups();
++        s_applicationActivationObserver = [[[NSWorkspace sharedWorkspace] notificationCenter]
++                                            addObserverForName:NSWorkspaceDidActivateApplicationNotification
++                                                        object:nil queue:NSOperationQueue.mainQueue
 +                                                    usingBlock:^(NSNotification *notification){
 +            NSRunningApplication *activatedApp = [notification.userInfo objectForKey:NSWorkspaceApplicationKey];
 +            if ([activatedApp isEqual:[NSRunningApplication currentApplication]]) {
++                if (!s_temporarilyActivatedByRightClick) {
++                    [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:s_applicationActivationObserver];
++                    s_applicationActivationObserver = nil;
+                 }
+-            ];
 +                return;
 +            }
 +            const auto temporaryActivation = s_temporarilyActivatedByRightClick;
@@ -157,11 +174,12 @@ index f6481ea2..3d60c661 100644
 +            } else {
 +                closeAllPopups();
 +            }
-         }];
++        }];
      }
  }
+ 
 diff --git a/src/plugins/platforms/cocoa/qnsview_mouse.mm b/src/plugins/platforms/cocoa/qnsview_mouse.mm
-index ca7e9c80..de738aca 100644
+index ca7e9c808..de738aca1 100644
 --- a/src/plugins/platforms/cocoa/qnsview_mouse.mm
 +++ b/src/plugins/platforms/cocoa/qnsview_mouse.mm
 @@ -441,6 +441,18 @@ - (void)mouseUp:(NSEvent *)theEvent
