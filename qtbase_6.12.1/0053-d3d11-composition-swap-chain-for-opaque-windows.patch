@@ -1,17 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 Date: Wed, 2 Sep 2026 12:00:00
-Subject: [PATCH] used blit swap chain for opaque windows to keep present non-blocking
+Subject: [PATCH] used composition swap chain for opaque windows to keep present non-blocking
 
 DWM promotes opaque flip-model swap chain to independent flip, where
-Present(0, 0) blocks on vblank. Blit (DISCARD) model is never promoted and
-does not tear under composition, so opaque windows use it, translucent ones
-keep DirectComposition flip. ALLOW_TEARING is dropped, flip falls back to vsync.
+Present(0, 0) blocks on vblank. DirectComposition flip chain with
+premultiplied alpha is not promoted (with IGNORE alpha mode it is), so
+opaque windows use it like translucent ones do. ALLOW_TEARING is dropped:
+composition and legacy blit chains do not tear.
 
 diff --git a/src/gui/rhi/qrhid3d11.cpp b/src/gui/rhi/qrhid3d11.cpp
-index bf185600..7b507b9a 100644
+index 05922c72..e6fa0f0a 100644
 --- a/src/gui/rhi/qrhid3d11.cpp
 +++ b/src/gui/rhi/qrhid3d11.cpp
-@@ -224,18 +224,6 @@ bool QRhiD3D11::create(QRhi::Flags flags)
+@@ -207,18 +207,6 @@ bool QRhiD3D11::create(QRhi::Flags flags)
      if (!dxgiFactory)
          return false;
  
@@ -30,7 +31,7 @@ index bf185600..7b507b9a 100644
      if (qEnvironmentVariableIntValue("QT_D3D_FLIP_DISCARD"))
          qWarning("The default swap effect is FLIP_DISCARD, QT_D3D_FLIP_DISCARD is now ignored");
  
-@@ -251,8 +239,7 @@ bool QRhiD3D11::create(QRhi::Flags flags)
+@@ -234,8 +222,7 @@ bool QRhiD3D11::create(QRhi::Flags flags)
          maxFrameLatency = 0;
      }
  
@@ -40,7 +41,7 @@ index bf185600..7b507b9a 100644
              useLegacySwapchainModel ? "true" : "false",
              maxFrameLatency);
      if (maxFrameLatency == 0)
-@@ -1550,8 +1537,6 @@ QRhi::FrameOpResult QRhiD3D11::endFrame(QRhiSwapChain *swapChain, QRhi::EndFrame
+@@ -1558,8 +1545,6 @@ QRhi::FrameOpResult QRhiD3D11::endFrame(QRhiSwapChain *swapChain, QRhi::EndFrame
  
      if (!flags.testFlag(QRhi::SkipPresent)) {
          UINT presentFlags = 0;
@@ -49,29 +50,31 @@ index bf185600..7b507b9a 100644
          if (!swapChainD->swapChain) {
              qWarning("Failed to present: IDXGISwapChain is unavailable");
              return QRhi::FrameOpError;
-@@ -5531,8 +5516,15 @@ bool QD3D11SwapChain::createOrResize()
+@@ -5391,7 +5376,8 @@ bool QD3D11SwapChain::createOrResize()
  
      QRHI_RES_RHI(QRhiD3D11);
  
 -    if (m_flags.testFlag(SurfaceHasPreMulAlpha) || m_flags.testFlag(SurfaceHasNonPreMulAlpha)) {
--        if (!rhiD->useLegacySwapchainModel && rhiD->ensureDirectCompositionDevice()) {
-+    const bool needsAlpha = m_flags.testFlag(SurfaceHasPreMulAlpha)
-+                            || m_flags.testFlag(SurfaceHasNonPreMulAlpha);
-+    // Flip model gets promoted by DWM to independent flip where Present blocks
-+    // on vblank, blit (DISCARD) model never does but lacks alpha, stereo and HDR.
-+    const bool useLegacyModel = rhiD->useLegacySwapchainModel
-+                                || (!needsAlpha && !stereo && m_format == SDR);
-+
-+    if (needsAlpha) {
-+        if (!useLegacyModel && rhiD->ensureDirectCompositionDevice()) {
++    // Opaque windows too: DWM promotes HWND flip chains to independent flip, where Present blocks.
++    {
+         if (!rhiD->useLegacySwapchainModel && rhiD->ensureDirectCompositionDevice()) {
              if (!dcompTarget) {
                  hr = rhiD->dcompDevice->CreateTargetForHwnd(hwnd, false, &dcompTarget);
-                 if (FAILED(hr)) {
-@@ -5555,19 +5547,14 @@ bool QD3D11SwapChain::createOrResize()
+@@ -5408,22 +5394,18 @@ bool QD3D11SwapChain::createOrResize()
+                 }
+             }
+         }
++        const bool needsAlpha = m_flags.testFlag(SurfaceHasPreMulAlpha)
++                                || m_flags.testFlag(SurfaceHasNonPreMulAlpha);
+         // simple consistency check
+-        if (window->requestedFormat().alphaBufferSize() <= 0)
++        if (needsAlpha && window->requestedFormat().alphaBufferSize() <= 0)
+             qWarning("Swapchain says surface has alpha but the window has no alphaBufferSize set. "
+                      "This may lead to problems.");
      }
  
      swapInterval = m_flags.testFlag(QRhiSwapChain::NoVSync) ? 0 : 1;
-+    // No ALLOW_TEARING: blit chain cannot tear, flip chain falls back to vsync.
++    // No ALLOW_TEARING: composition and blit chains do not tear.
      swapChainFlags = 0;
  
 -    // A non-flip swapchain can do Present(0) as expected without
@@ -82,30 +85,13 @@ index bf185600..7b507b9a 100644
 -        swapChainFlags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
 -
      // maxFrameLatency 0 means no waitable object usage.
--    // Ignore it also when NoVSync is on, and when using WARP.
-+    // Ignore it also when NoVSync is on, when using WARP, and for blit model.
+     // Ignore it also when NoVSync is on, and when using WARP.
      const bool useFrameLatencyWaitableObject = rhiD->maxFrameLatency != 0
-                                                && swapInterval != 0
-+                                               && !useLegacyModel
-                                                && rhiD->driverInfoStruct.deviceType != QRhiDriverInfo::CpuDevice;
- 
-     if (useFrameLatencyWaitableObject) {
-@@ -5621,8 +5608,8 @@ bool QD3D11SwapChain::createOrResize()
-         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-         desc.BufferCount = BUFFER_COUNT;
-         desc.Flags = swapChainFlags;
--        desc.Scaling = rhiD->useLegacySwapchainModel ? DXGI_SCALING_STRETCH : DXGI_SCALING_NONE;
--        desc.SwapEffect = rhiD->useLegacySwapchainModel ? DXGI_SWAP_EFFECT_DISCARD : DXGI_SWAP_EFFECT_FLIP_DISCARD;
-+        desc.Scaling = useLegacyModel ? DXGI_SCALING_STRETCH : DXGI_SCALING_NONE;
-+        desc.SwapEffect = useLegacyModel ? DXGI_SWAP_EFFECT_DISCARD : DXGI_SWAP_EFFECT_FLIP_DISCARD;
-         desc.Stereo = stereo;
- 
-         if (dcompVisual) {
 diff --git a/src/gui/rhi/qrhid3d11_p.h b/src/gui/rhi/qrhid3d11_p.h
-index f6a2b764..9d83afcd 100644
+index 3c4fc43d..8d791f71 100644
 --- a/src/gui/rhi/qrhid3d11_p.h
 +++ b/src/gui/rhi/qrhid3d11_p.h
-@@ -833,7 +833,6 @@ public:
+@@ -886,7 +886,6 @@ public:
      IDXGIAdapter1 *activeAdapter = nullptr;
      IDXGIFactory1 *dxgiFactory = nullptr;
      IDCompositionDevice *dcompDevice = nullptr;
