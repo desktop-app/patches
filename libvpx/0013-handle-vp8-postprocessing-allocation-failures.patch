@@ -1,0 +1,36 @@
+Upstream: https://github.com/webmproject/libvpx/commit/56f363c980ef2810bc5e4fe30e851fb0c04ac97d
+
+diff --git a/vp8/common/postproc.c b/vp8/common/postproc.c
+index c03b16b..af667ee 100644
+--- a/vp8/common/postproc.c
++++ b/vp8/common/postproc.c
+@@ -171,7 +171,7 @@ int vp8_post_proc_frame(VP8_COMMON *oci, YV12_BUFFER_CONFIG *dest,
+     if (!oci->postproc_state.generated_noise) {
+       oci->postproc_state.generated_noise = vpx_calloc(
+           oci->Width + 256, sizeof(*oci->postproc_state.generated_noise));
+-      if (!oci->postproc_state.generated_noise) return 1;
++      if (!oci->postproc_state.generated_noise) return -1;
+     }
+   }
+ 
+@@ -183,8 +183,7 @@ int vp8_post_proc_frame(VP8_COMMON *oci, YV12_BUFFER_CONFIG *dest,
+ 
+       if (vp8_yv12_alloc_frame_buffer(&oci->post_proc_buffer_int, width, height,
+                                       VP8BORDERINPIXELS)) {
+-        vpx_internal_error(&oci->error, VPX_CODEC_MEM_ERROR,
+-                           "Failed to allocate MFQE framebuffer");
++        return -1;
+       }
+ 
+       oci->post_proc_buffer_int_used = 1;
+@@ -192,8 +191,8 @@ int vp8_post_proc_frame(VP8_COMMON *oci, YV12_BUFFER_CONFIG *dest,
+       /* insure that postproc is set to all 0's so that post proc
+        * doesn't pull random data in from edge
+        */
+-      memset((&oci->post_proc_buffer_int)->buffer_alloc, 128,
+-             (&oci->post_proc_buffer)->frame_size);
++      memset(oci->post_proc_buffer_int.buffer_alloc, 128,
++             oci->post_proc_buffer_int.frame_size);
+     }
+   }
+ 
