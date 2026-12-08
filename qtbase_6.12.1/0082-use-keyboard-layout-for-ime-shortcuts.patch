@@ -1,0 +1,15 @@
+From desktop-app/patches#273 by mofeisi2333.
+https://github.com/desktop-app/patches/pull/273
+
+diff --git a/src/gui/platform/darwin/qapplekeymapper.mm b/src/gui/platform/darwin/qapplekeymapper.mm
+--- a/src/gui/platform/darwin/qapplekeymapper.mm
++++ b/src/gui/platform/darwin/qapplekeymapper.mm
+@@ -360,7 +360,7 @@
+ {
+     QCFType<TISInputSourceRef> source = TISCopyInputMethodKeyboardLayoutOverride();
+     if (!source)
+-        source = TISCopyCurrentKeyboardInputSource();
++        source = TISCopyCurrentKeyboardLayoutInputSource();
+ 
+     if (m_keyboardMode != NullMode && source == m_currentInputSource)
+         return false;
