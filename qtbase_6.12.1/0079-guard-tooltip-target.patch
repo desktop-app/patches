@@ -1,0 +1,15 @@
+Upstream: https://github.com/qt/qtbase/commit/f7ab689886dd0a034ecc03fa60872e0ffbe97bb0
+
+diff --git a/src/widgets/kernel/qapplication.cpp b/src/widgets/kernel/qapplication.cpp
+index c4812afc2905..32e3393ee86c 100644
+--- a/src/widgets/kernel/qapplication.cpp
++++ b/src/widgets/kernel/qapplication.cpp
+@@ -1734,7 +1734,7 @@ bool QApplication::event(QEvent *e)
+                 if (showToolTip) {
+                     QHelpEvent e(QEvent::ToolTip, d->toolTipPos, d->toolTipGlobalPos);
+                     QCoreApplication::sendEvent(d->toolTipWidget, &e);
+-                    if (e.isAccepted()) {
++                    if (e.isAccepted() && d->toolTipWidget) {
+                         QStyle *s = d->toolTipWidget->style();
+                         int sleepDelay = s->styleHint(QStyle::SH_ToolTip_FallAsleepDelay, nullptr, d->toolTipWidget, nullptr);
+                         d->toolTipFallAsleep.start(sleepDelay, this);
