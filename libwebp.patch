@@ -1,0 +1,66 @@
+Upstream: https://github.com/webmproject/libwebp/commit/85755959324890521629da408901d79c87728e0b
+Upstream: https://github.com/webmproject/libwebp/commit/90ffd41238fb645f9793f7353051fd8bf6538c43
+
+diff --git a/src/dec/vp8_dec.c b/src/dec/vp8_dec.c
+index b1df3a0a..3d509f5b 100644
+--- a/src/dec/vp8_dec.c
++++ b/src/dec/vp8_dec.c
+@@ -473,7 +473,7 @@ static int GetCoeffsFast(VP8BitReader* const br,
+         v = GetLargeValue(br, p);
+         p = p_ctx[2];
+       }
+-      out[kZigzag[n]] = VP8GetSigned(br, v, "coeffs") * dq[n > 0];
++      out[kZigzag[n]] = (int16_t)(VP8GetSigned(br, v, "coeffs") * dq[n > 0]);
+     }
+   }
+   return 16;
+@@ -503,7 +503,7 @@ static int GetCoeffsAlt(VP8BitReader* const br,
+         v = GetLargeValue(br, p);
+         p = p_ctx[2];
+       }
+-      out[kZigzag[n]] = VP8GetSigned(br, v, "coeffs") * dq[n > 0];
++      out[kZigzag[n]] = (int16_t)(VP8GetSigned(br, v, "coeffs") * dq[n > 0]);
+     }
+   }
+   return 16;
+diff --git a/src/dsp/dec.c b/src/dsp/dec.c
+index 4f383099..8cbebb42 100644
+--- a/src/dsp/dec.c
++++ b/src/dsp/dec.c
+@@ -164,10 +164,10 @@ static void TransformWHT_C(const int16_t* WEBP_RESTRICT in,
+     const int a1 = tmp[1 + i * 4] + tmp[2 + i * 4];
+     const int a2 = tmp[1 + i * 4] - tmp[2 + i * 4];
+     const int a3 = dc             - tmp[3 + i * 4];
+-    out[ 0] = (a0 + a1) >> 3;
+-    out[16] = (a3 + a2) >> 3;
+-    out[32] = (a0 - a1) >> 3;
+-    out[48] = (a3 - a2) >> 3;
++    out[ 0] = (int16_t)((a0 + a1) >> 3);
++    out[16] = (int16_t)((a3 + a2) >> 3);
++    out[32] = (int16_t)((a0 - a1) >> 3);
++    out[48] = (int16_t)((a3 - a2) >> 3);
+     out += 64;
+   }
+ }
+diff --git a/src/dsp/dsp.h b/src/dsp/dsp.h
+index 1b37ef4b..f464db6a 100644
+--- a/src/dsp/dsp.h
++++ b/src/dsp/dsp.h
+@@ -222,8 +222,15 @@ extern VP8WHT VP8TransformWHT;
+ 
+ #define WEBP_TRANSFORM_AC3_C1 20091
+ #define WEBP_TRANSFORM_AC3_C2 35468
+-#define WEBP_TRANSFORM_AC3_MUL1(a) ((((a) * WEBP_TRANSFORM_AC3_C1) >> 16) + (a))
+-#define WEBP_TRANSFORM_AC3_MUL2(a) (((a) * WEBP_TRANSFORM_AC3_C2) >> 16)
++static WEBP_UBSAN_IGNORE_UNSIGNED_OVERFLOW WEBP_INLINE int
++WEBP_TRANSFORM_AC3_MUL1(int a) {
++  return (int)(((int32_t)((uint32_t)a * WEBP_TRANSFORM_AC3_C1) >> 16) +
++               (uint32_t)a);
++}
++static WEBP_UBSAN_IGNORE_UNSIGNED_OVERFLOW WEBP_INLINE int
++WEBP_TRANSFORM_AC3_MUL2(int a) {
++  return (int)((int32_t)((uint32_t)a * WEBP_TRANSFORM_AC3_C2) >> 16);
++}
+ 
+ // *dst is the destination block, with stride BPS. Boundary samples are
+ // assumed accessible when needed.
