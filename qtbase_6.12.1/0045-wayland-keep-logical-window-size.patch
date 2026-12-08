@@ -1,8 +1,8 @@
 diff --git a/src/plugins/platforms/wayland/qwaylandshmbackingstore.cpp b/src/plugins/platforms/wayland/qwaylandshmbackingstore.cpp
-index 79106a944e7..0b02bc8050c 100644
+index 1b5248b97ef..86fe5d84693 100644
 --- a/src/plugins/platforms/wayland/qwaylandshmbackingstore.cpp
 +++ b/src/plugins/platforms/wayland/qwaylandshmbackingstore.cpp
-@@ -435,6 +435,7 @@ bool QWaylandShmBackingStore::recreateBackBufferIfNeeded()
+@@ -432,6 +432,7 @@ bool QWaylandShmBackingStore::recreateBackBufferIfNeeded()
      qsizetype newSizeInBytes = buffer->image()->sizeInBytes();
  
      mBackBuffer = buffer;
@@ -11,7 +11,7 @@ index 79106a944e7..0b02bc8050c 100644
      for (QWaylandShmBuffer *buffer : std::as_const(mBuffers)) {
          if (mBackBuffer == buffer) {
 diff --git a/src/plugins/platforms/wayland/qwaylandwindow.cpp b/src/plugins/platforms/wayland/qwaylandwindow.cpp
-index 99e4d05abde..8f999b26f44 100644
+index f838c129a7e..1466e15abaf 100644
 --- a/src/plugins/platforms/wayland/qwaylandwindow.cpp
 +++ b/src/plugins/platforms/wayland/qwaylandwindow.cpp
 @@ -59,6 +59,7 @@ QWaylandWindow::QWaylandWindow(QWindow *window, QWaylandDisplay *display)
@@ -30,7 +30,7 @@ index 99e4d05abde..8f999b26f44 100644
          mBackingStore->recreateBackBufferIfNeeded();
      }
  }
-@@ -341,6 +343,7 @@ void QWaylandWindow::reset()
+@@ -346,6 +348,7 @@ void QWaylandWindow::reset()
  
  
      mScale = std::nullopt;
@@ -38,7 +38,7 @@ index 99e4d05abde..8f999b26f44 100644
      mOpaqueArea = QRegion();
      mMask = QRegion();
  
-@@ -461,14 +464,29 @@ void QWaylandWindow::setWindowIcon(const QIcon &icon)
+@@ -466,14 +469,29 @@ void QWaylandWindow::setWindowIcon(const QIcon &icon)
          mShellSurface->setIcon(icon);
  }
  
@@ -68,7 +68,21 @@ index 99e4d05abde..8f999b26f44 100644
      if (mViewport)
          updateViewport();
  
-@@ -1504,6 +1522,11 @@ void QWaylandWindow::handleScreensChanged()
+@@ -491,6 +509,13 @@ void QWaylandWindow::setGeometry_helper(const QRect &rect)
+ 
+ void QWaylandWindow::setGeometry(const QRect &r)
+ {
++    // Until the compositor reports a screen, follow the one QWindow::setGeometry() converted with
++    if (!mSurface || !mSurface->oldestEnteredScreen()) {
++        QPlatformScreen *newScreen = screenForGeometry(r);
++        if (newScreen && newScreen->screen() && newScreen->screen() != window()->screen())
++            QWindowSystemInterface::handleWindowScreenChanged<QWindowSystemInterface::SynchronousDelivery>(window(), newScreen->screen());
++    }
++
+     auto rect = r;
+     if (fixedToplevelPositions && !QPlatformWindow::parent() && window()->type() != Qt::Popup
+         && window()->type() != Qt::ToolTip && window()->type() != Qt::Tool) {
+@@ -1506,6 +1531,11 @@ void QWaylandWindow::handleScreensChanged()
  {
      QPlatformScreen *newScreen = calculateScreenFromSurfaceEvents();
  
@@ -80,7 +94,7 @@ index 99e4d05abde..8f999b26f44 100644
      if (!newScreen || newScreen->screen() == window()->screen())
          return;
  
-@@ -1523,6 +1546,10 @@ void QWaylandWindow::handleScreensChanged()
+@@ -1525,6 +1555,10 @@ void QWaylandWindow::handleScreensChanged()
  
  void QWaylandWindow::updateScale()
  {
@@ -91,7 +105,7 @@ index 99e4d05abde..8f999b26f44 100644
      if (mFractionalScale) {
          qreal preferredScale = mFractionalScale->preferredScale().value_or(1.0);
          preferredScale = std::max<qreal>(1.0, preferredScale);
-@@ -1550,17 +1577,14 @@ void QWaylandWindow::setScale(qreal newScale)
+@@ -1552,17 +1586,14 @@ void QWaylandWindow::setScale(qreal newScale)
      mScale = newScale;
      const auto factor = QHighDpiScaling::factor(window());
  
@@ -115,10 +129,10 @@ index 99e4d05abde..8f999b26f44 100644
          // redraw at the new DPR
          window()->requestUpdate();
 diff --git a/src/plugins/platforms/wayland/qwaylandwindow_p.h b/src/plugins/platforms/wayland/qwaylandwindow_p.h
-index 670a7cba6d4..02841647741 100644
+index 9ac3f4cefcb..db0cc58dec5 100644
 --- a/src/plugins/platforms/wayland/qwaylandwindow_p.h
 +++ b/src/plugins/platforms/wayland/qwaylandwindow_p.h
-@@ -102,6 +102,7 @@ public:
+@@ -104,6 +104,7 @@ public:
      inline QIcon windowIcon() const;
      void setWindowIcon(const QIcon &icon) override;
  
@@ -126,7 +140,7 @@ index 670a7cba6d4..02841647741 100644
      void setGeometry(const QRect &rect) override;
  
      bool allowsIndependentThreadedRendering() const override;
-@@ -336,7 +337,10 @@ protected:
+@@ -339,7 +340,10 @@ protected:
      QVariantMap m_properties;
  
      QPoint mOffset;
@@ -137,7 +151,7 @@ index 670a7cba6d4..02841647741 100644
  
      QString mWindowTitle;
      QIcon mWindowIcon;
-@@ -384,6 +388,7 @@ private:
+@@ -387,6 +391,7 @@ private:
      void updateInputRegion();
      void updateViewport();
      bool calculateExposure() const;
