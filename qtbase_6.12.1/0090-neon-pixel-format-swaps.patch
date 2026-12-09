@@ -1,0 +1,245 @@
+diff --git a/src/gui/image/qimage_conversions.cpp b/src/gui/image/qimage_conversions.cpp
+index 66507a37..d29d64ea 100644
+--- a/src/gui/image/qimage_conversions.cpp
++++ b/src/gui/image/qimage_conversions.cpp
+@@ -19,6 +19,9 @@
+ #include <qthreadpool.h>
+ #include <private/qthreadpool_p.h>
+ #endif
++#if defined(__aarch64__) || defined(_M_ARM64)
++#include <arm_neon.h>
++#endif
+ 
+ #include <QtCore/q20iterator.h>
+ #include <QtCore/q20utility.h>
+@@ -692,6 +695,150 @@ static bool convert_passthrough_inplace(QImageData *data, Qt::ImageConversionFla
+     data->format = Format;
+     return true;
+ }
++#if defined(__aarch64__) || defined(_M_ARM64)
++// Per pixel in LE bytes b0 b1 b2 b3, output is b2 b1 b0 b3. For 4 pixels
++// packed in a 16-byte vector the index vector below does that with one TBL.
++// ARGB2RGBA distributes over OR, so OR-ing ARGB2RGBA(mask) after the shuffle
++// is exact for any mask. Tail pixels are handled scalarly so padding between
++// rows is never read or written.
++static void swapRbRowNeon(const quint32 *src, quint32 *dst, int w,
++        quint32 mask, uint8x16_t idx, uint8x16_t maskVec, bool applyMask)
++{
++    int x = 0;
++    const int w16 = w & ~15;
++    for (; x != w16; x += 16) {
++        const uchar *s = reinterpret_cast<const uchar *>(src + x);
++        const uint8x16_t v0 = vld1q_u8(s);
++        const uint8x16_t v1 = vld1q_u8(s + 16);
++        const uint8x16_t v2 = vld1q_u8(s + 32);
++        const uint8x16_t v3 = vld1q_u8(s + 48);
++        uint8x16_t r0 = vqtbl1q_u8(v0, idx);
++        uint8x16_t r1 = vqtbl1q_u8(v1, idx);
++        uint8x16_t r2 = vqtbl1q_u8(v2, idx);
++        uint8x16_t r3 = vqtbl1q_u8(v3, idx);
++        if (applyMask) {
++            r0 = vorrq_u8(r0, maskVec);
++            r1 = vorrq_u8(r1, maskVec);
++            r2 = vorrq_u8(r2, maskVec);
++            r3 = vorrq_u8(r3, maskVec);
++        }
++        uchar *d = reinterpret_cast<uchar *>(dst + x);
++        vst1q_u8(d, r0);
++        vst1q_u8(d + 16, r1);
++        vst1q_u8(d + 32, r2);
++        vst1q_u8(d + 48, r3);
++    }
++    for (; w - x >= 4; x += 4) {
++        const uint8x16_t v = vld1q_u8(reinterpret_cast<const uchar *>(src + x));
++        uint8x16_t r = vqtbl1q_u8(v, idx);
++        if (applyMask)
++            r = vorrq_u8(r, maskVec);
++        vst1q_u8(reinterpret_cast<uchar *>(dst + x), r);
++    }
++    for (; x != w; ++x)
++        dst[x] = ARGB2RGBA(src[x] | mask);
++}
++
++static void convertSwapRbNeon(const quint32 *src, quint32 *dst, int w, int h,
++        int srcStride32, int dstStride32, quint32 mask)
++{
++    static constexpr uchar kIdx[16] = { 2, 1, 0, 3, 6, 5, 4, 7,
++                                         10, 9, 8, 11, 14, 13, 12, 15 };
++    const uint8x16_t idx = vld1q_u8(kIdx);
++    const uint8x16_t maskVec = vreinterpretq_u8_u32(vdupq_n_u32(ARGB2RGBA(mask)));
++    const bool applyMask = mask != 0;
++    for (int i = 0; i != h; ++i) {
++        swapRbRowNeon(src, dst, w, mask, idx, maskVec, applyMask);
++        src += srcStride32;
++        dst += dstStride32;
++    }
++}
++
++static void convertSwapRbInplaceNeon(quint32 *data, int w, int h, int stride32,
++        quint32 mask)
++{
++    static constexpr uchar kIdxData[16] = { 2, 1, 0, 3, 6, 5, 4, 7,
++                                            10, 9, 8, 11, 14, 13, 12, 15 };
++    const uint8x16_t idx = vld1q_u8(kIdxData);
++    const uint32x4_t maskSwapped = vdupq_n_u32(ARGB2RGBA(mask));
++    const bool useMask = mask != 0;
++    const int w16 = w & ~15;
++    const int w4 = w & ~3;
++    for (int i = 0; i != h; ++i) {
++        quint32 *row = data;
++        int x = 0;
++        for (; x != w16; x += 16) {
++            uint32x4_t v0 = vld1q_u32(row + x);
++            uint32x4_t v1 = vld1q_u32(row + x + 4);
++            uint32x4_t v2 = vld1q_u32(row + x + 8);
++            uint32x4_t v3 = vld1q_u32(row + x + 12);
++            v0 = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v0), idx));
++            v1 = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v1), idx));
++            v2 = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v2), idx));
++            v3 = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v3), idx));
++            if (useMask) {
++                v0 = vorrq_u32(v0, maskSwapped);
++                v1 = vorrq_u32(v1, maskSwapped);
++                v2 = vorrq_u32(v2, maskSwapped);
++                v3 = vorrq_u32(v3, maskSwapped);
++            }
++            vst1q_u32(row + x, v0);
++            vst1q_u32(row + x + 4, v1);
++            vst1q_u32(row + x + 8, v2);
++            vst1q_u32(row + x + 12, v3);
++        }
++        for (; x != w4; x += 4) {
++            uint32x4_t v = vld1q_u32(row + x);
++            v = vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v), idx));
++            if (useMask)
++                v = vorrq_u32(v, maskSwapped);
++            vst1q_u32(row + x, v);
++        }
++        for (; x != w; ++x)
++            row[x] = ARGB2RGBA(row[x] | mask);
++        data += stride32;
++    }
++}
++
++static inline void rgb888Process16Neon(const uchar *src, uchar *dst, uint8x16_t alpha)
++{
++    uint8x16x3_t p = vld3q_u8(src);
++    uint8x16_t rg_lo = vzip1q_u8(p.val[0], p.val[1]);
++    uint8x16_t rg_hi = vzip2q_u8(p.val[0], p.val[1]);
++    uint8x16_t ba_lo = vzip1q_u8(p.val[2], alpha);
++    uint8x16_t ba_hi = vzip2q_u8(p.val[2], alpha);
++    vst1q_u16(reinterpret_cast<uint16_t *>(dst), vzip1q_u16(vreinterpretq_u16_u8(rg_lo), vreinterpretq_u16_u8(ba_lo)));
++    vst1q_u16(reinterpret_cast<uint16_t *>(dst + 16), vzip2q_u16(vreinterpretq_u16_u8(rg_lo), vreinterpretq_u16_u8(ba_lo)));
++    vst1q_u16(reinterpret_cast<uint16_t *>(dst + 32), vzip1q_u16(vreinterpretq_u16_u8(rg_hi), vreinterpretq_u16_u8(ba_hi)));
++    vst1q_u16(reinterpret_cast<uint16_t *>(dst + 48), vzip2q_u16(vreinterpretq_u16_u8(rg_hi), vreinterpretq_u16_u8(ba_hi)));
++}
++
++static void convertRgb888ToRgba8888LineNeon(quint32 *dest_data, const uchar *src_data, int len)
++{
++    int pixel = 0;
++    if (len >= 16) {
++        const uint8x16_t alpha = vdupq_n_u8(0xff);
++        const int limit32 = len & -32;
++        for (; limit32 - pixel >= 32; pixel += 32) {
++            rgb888Process16Neon(src_data, reinterpret_cast<uchar *>(dest_data), alpha);
++            rgb888Process16Neon(src_data + 48, reinterpret_cast<uchar *>(dest_data) + 64, alpha);
++            src_data += 96;
++            dest_data += 32;
++        }
++        if (len - pixel >= 16) {
++            rgb888Process16Neon(src_data, reinterpret_cast<uchar *>(dest_data), alpha);
++            src_data += 48;
++            dest_data += 16;
++            pixel += 16;
++        }
++    }
++    for (; pixel < len; ++pixel) {
++        *dest_data = ARGB2RGBA(0xff000000 | (uint32_t(src_data[0]) << 16) | (uint32_t(src_data[1]) << 8) | uint32_t(src_data[2]));
++        src_data += 3;
++        ++dest_data;
++    }
++}
++#endif // defined(__aarch64__) || defined(_M_ARM64)
+ 
+ Q_GUI_EXPORT void QT_FASTCALL qt_convert_rgb888_to_rgb32(quint32 *dest_data, const uchar *src_data, int len)
+ {
+@@ -730,6 +877,10 @@ Q_GUI_EXPORT void QT_FASTCALL qt_convert_rgb888_to_rgb32(quint32 *dest_data, con
+ 
+ Q_GUI_EXPORT void QT_FASTCALL qt_convert_rgb888_to_rgbx8888(quint32 *dest_data, const uchar *src_data, int len)
+ {
++#if defined(__aarch64__) || defined(_M_ARM64)
++    convertRgb888ToRgba8888LineNeon(dest_data, src_data, len);
++    return;
++#endif
+     int pixel = 0;
+     // prolog: align input to 32bit
+     while ((quintptr(src_data) & 0x3) && pixel < len) {
+@@ -801,6 +952,13 @@ static void convert_ARGB_to_RGBx(QImageData *dest, const QImageData *src, Qt::Im
+     Q_ASSERT(dest->format == QImage::Format_RGBX8888);
+     Q_ASSERT(src->width == dest->width);
+     Q_ASSERT(src->height == dest->height);
++#if defined(__aarch64__) || defined(_M_ARM64)
++    convertSwapRbNeon(reinterpret_cast<const quint32 *>(src->data),
++                      reinterpret_cast<quint32 *>(dest->data),
++                      src->width, src->height, src->bytes_per_line >> 2,
++                      dest->bytes_per_line >> 2, 0xff000000);
++    return;
++#endif
+ 
+     const int src_pad = (src->bytes_per_line >> 2) - src->width;
+     const int dest_pad = (dest->bytes_per_line >> 2) - dest->width;
+@@ -825,6 +983,13 @@ static void convert_ARGB_to_RGBA(QImageData *dest, const QImageData *src, Qt::Im
+     Q_ASSERT(dest->format == QImage::Format_RGBA8888 || dest->format == QImage::Format_RGBA8888_Premultiplied);
+     Q_ASSERT(src->width == dest->width);
+     Q_ASSERT(src->height == dest->height);
++#if defined(__aarch64__) || defined(_M_ARM64)
++    convertSwapRbNeon(reinterpret_cast<const quint32 *>(src->data),
++                      reinterpret_cast<quint32 *>(dest->data),
++                      src->width, src->height, src->bytes_per_line >> 2,
++                      dest->bytes_per_line >> 2, 0);
++    return;
++#endif
+ 
+     const int src_pad = (src->bytes_per_line >> 2) - src->width;
+     const int dest_pad = (dest->bytes_per_line >> 2) - dest->width;
+@@ -853,6 +1018,12 @@ static bool convert_ARGB_to_RGBA_inplace(QImageData *data, Qt::ImageConversionFl
+     const int pad = (data->bytes_per_line >> 2) - data->width;
+     quint32 *rgb_data = (quint32 *) data->data;
+     constexpr uint mask = (DestFormat == QImage::Format_RGBX8888) ? 0xff000000 : 0;
++#if defined(__aarch64__) || defined(_M_ARM64)
++    convertSwapRbInplaceNeon(rgb_data, data->width, data->height,
++                             data->bytes_per_line >> 2, mask);
++    data->format = DestFormat;
++    return true;
++#endif
+ 
+     for (int i = 0; i < data->height; ++i) {
+         const quint32 *end = rgb_data + data->width;
+@@ -873,6 +1044,13 @@ static void convert_RGBA_to_ARGB(QImageData *dest, const QImageData *src, Qt::Im
+     Q_ASSERT(dest->format == QImage::Format_ARGB32 || dest->format == QImage::Format_ARGB32_Premultiplied);
+     Q_ASSERT(src->width == dest->width);
+     Q_ASSERT(src->height == dest->height);
++#if defined(__aarch64__) || defined(_M_ARM64)
++    convertSwapRbNeon(reinterpret_cast<const quint32 *>(src->data),
++                      reinterpret_cast<quint32 *>(dest->data),
++                      src->width, src->height, src->bytes_per_line >> 2,
++                      dest->bytes_per_line >> 2, 0);
++    return;
++#endif
+ 
+     const int src_pad = (src->bytes_per_line >> 2) - src->width;
+     const int dest_pad = (dest->bytes_per_line >> 2) - dest->width;
+@@ -901,6 +1079,13 @@ static bool convert_RGBA_to_ARGB_inplace(QImageData *data, Qt::ImageConversionFl
+     const int pad = (data->bytes_per_line >> 2) - data->width;
+     QRgb *rgb_data = (QRgb *) data->data;
+     constexpr uint mask = (DestFormat == QImage::Format_RGB32) ? 0xff000000 : 0;
++#if defined(__aarch64__) || defined(_M_ARM64)
++    convertSwapRbInplaceNeon(reinterpret_cast<quint32 *>(rgb_data),
++                             data->width, data->height,
++                             data->bytes_per_line >> 2, mask);
++    data->format = DestFormat;
++    return true;
++#endif
+ 
+     for (int i = 0; i < data->height; ++i) {
+         const QRgb *end = rgb_data + data->width;
