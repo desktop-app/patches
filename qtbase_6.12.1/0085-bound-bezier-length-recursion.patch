@@ -1,0 +1,64 @@
+Bound QBezier length subdivision.
+
+Telegram-originated hardening, not an upstream backport. QBezier::length()
+recursively splits a curve until its control polygon is within the error of
+its chord, with no depth limit. Far from the origin qreal rounding can make
+a half equal to the curve itself, so the recursion never converges and
+overflows the stack. A 242-byte SVG path with coordinates near 2^52 and a
+marker reaches it through QSvgMarker's QPainterPath::pointAtPercent() and
+angleAtPercent() calls, even when the marker it references does not exist.
+
+Stop splitting after 16 levels and count the control polygon length of a
+curve at that depth. A smooth curve's excess shrinks eightfold per level,
+so real geometry converges long before the limit.
+
+diff --git a/src/gui/painting/qbezier.cpp b/src/gui/painting/qbezier.cpp
+index 477159d..9d88c35 100644
+--- a/src/gui/painting/qbezier.cpp
++++ b/src/gui/painting/qbezier.cpp
+@@ -424,13 +424,16 @@ qreal QBezier::length(qreal error) const
+ {
+     qreal length = qreal(0.0);
+ 
+-    addIfClose(&length, error);
++    addIfClose(&length, error, 0);
+ 
+     return length;
+ }
+ 
+-void QBezier::addIfClose(qreal *length, qreal error) const
++void QBezier::addIfClose(qreal *length, qreal error, int depth) const
+ {
++    // Far from the origin rounding can make a half equal to the whole curve.
++    constexpr int maxDepth = 16;
++
+     qreal len = qreal(0.0);  /* arc length */
+     qreal chord;             /* chord length */
+ 
+@@ -440,10 +443,10 @@ void QBezier::addIfClose(qreal *length, qreal error) const
+ 
+     chord = QLineF(QPointF(x1, y1),QPointF(x4, y4)).length();
+ 
+-    if ((len-chord) > error) {
++    if ((len-chord) > error && depth < maxDepth) {
+         const auto halves = split();                  /* split in two */
+-        halves.first.addIfClose(length, error);       /* try left side */
+-        halves.second.addIfClose(length, error);      /* try right side */
++        halves.first.addIfClose(length, error, depth + 1);  /* try left side */
++        halves.second.addIfClose(length, error, depth + 1); /* try right side */
+         return;
+     }
+ 
+diff --git a/src/gui/painting/qbezier_p.h b/src/gui/painting/qbezier_p.h
+index fd0e14e..07f5d81 100644
+--- a/src/gui/painting/qbezier_p.h
++++ b/src/gui/painting/qbezier_p.h
+@@ -49,7 +49,7 @@ public:
+ 
+     QRectF bounds() const;
+     qreal length(qreal error = 0.01) const;
+-    void addIfClose(qreal *length, qreal error) const;
++    void addIfClose(qreal *length, qreal error, int depth) const;
+ 
+     qreal tAtLength(qreal len) const;
+ 
