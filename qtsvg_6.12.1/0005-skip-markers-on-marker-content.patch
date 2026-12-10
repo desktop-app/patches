@@ -1,0 +1,31 @@
+Skip markers on marker content in untrusted documents.
+
+Telegram-originated hardening, not an upstream backport. A marker is
+drawn, and measured for decorated bounds, at every vertex of the shape
+that references it, and its content can be shapes with markers of their
+own. QSvgMarker's m_recursing only stops a marker from drawing itself, so
+each level of distinct markers multiplies the work by the vertex count: a
+2.5 KB file with 8 levels of a 30-vertex path asks for 28^8 marker
+instances and never finishes, 3 levels already take a second.
+
+Do not draw or measure markers while a marker is being drawn or measured
+on this thread, unless the document is trusted. The work is then at most
+one marker instance per drawn vertex.
+
+diff --git a/src/svg/qsvgstructure.cpp b/src/svg/qsvgstructure.cpp
+index f31245b..2d519c2 100644
+--- a/src/svg/qsvgstructure.cpp
++++ b/src/svg/qsvgstructure.cpp
+@@ -441,6 +441,12 @@ QSvgNode::Type QSvgMarker::type() const
+ void QSvgMarker::drawHelper(const QSvgNode *node, QPainter *p,
+                             QSvgExtraStates &states, QRectF *boundingRect)
+ {
++    // Markers on the content of a marker multiply the work at every level: a few kilobytes
++    // of an untrusted document could draw or measure billions of them.
++    Q_CONSTINIT static thread_local int nesting = 0;
++    if (nesting > 0 && !states.trustedSource)
++        return;
++    QScopedValueRollback<int> nestingGuard(nesting, nesting + 1);
+     QScopedValueRollback<bool> inUseGuard(states.inUse, true);
+ 
+     const bool isPainting = (boundingRect == nullptr);
