@@ -1,0 +1,41 @@
+Subject: Size the MOV IAMF substream index copy by the entry count
+
+Not upstream as of master 3166f4523b. mov_update_iamf_streams() sized the
+copy by index_entries_allocated_size, which av_fast_realloc() zeroes when
+add_index_entry() fails while the entries and their count stay, so a
+substream got the full entry count over a one-byte array.
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 99ca9c178c..b6f1239f36 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -5178,6 +5178,7 @@ static int mov_update_iamf_streams(MOVContext *c, const AVStream *st)
+ 
+         for (int j = 0; j < stg->nb_streams; j++) {
+             const FFStream *sti = cffstream(st);
++            const size_t index_size = sti->nb_index_entries * sizeof(*sti->index_entries);
+             AVStream *out = stg->streams[j];
+             FFStream *out_sti = ffstream(stg->streams[j]);
+ 
+@@ -5193,15 +5194,15 @@ static int mov_update_iamf_streams(MOVContext *c, const AVStream *st)
+             out->discard             = st->discard;
+ 
+             av_assert0(!out_sti->index_entries);
+-            out_sti->index_entries = av_malloc(sti->index_entries_allocated_size);
+-            if (!out_sti->index_entries)
+-                return AVERROR(ENOMEM);
++            if (index_size) {
++                out_sti->index_entries = av_memdup(sti->index_entries, index_size);
++                if (!out_sti->index_entries)
++                    return AVERROR(ENOMEM);
++            }
+ 
+-            out_sti->index_entries_allocated_size = sti->index_entries_allocated_size;
++            out_sti->index_entries_allocated_size = index_size;
+             out_sti->nb_index_entries = sti->nb_index_entries;
+             out_sti->skip_samples = sti->skip_samples;
+-            if (sti->index_entries_allocated_size)
+-                memcpy(out_sti->index_entries, sti->index_entries, sti->index_entries_allocated_size);
+         }
+     }
+ 
