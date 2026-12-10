@@ -1,0 +1,225 @@
+Load the fallback engines of shaped glyphs in QFontEngineMulti.
+
+Telegram-originated hardening, not an upstream backport. A shaped glyph
+keeps the index of its fallback engine in the high byte, relative to the
+QFontEngineMulti that shaped it. For text with per-format fonts, as
+QSvgText lays it out, QTextEngine holds only the engine of the script
+item it used last, so QFontCache::decreaseCache(), which
+QFontCache::insertEngine() runs on every insert once 256 engines costing
+over 8 MB are cached, can delete that instance between shaping and
+painting, on any platform. QTextEngine::fontEngine() then returns a new
+instance with no fallback engine loaded. QPainter::drawTextItem() calls
+ensureEngineAt() first, but addOutlineToPath(), which
+QTextLine::draw_internal() uses for outlined text such as a stroked SVG
+<text>, boundingBox(), recalcAdvances(), doKerning() and the
+alphaMapForGlyph() overloads called engine() directly: a null or
+out-of-range entry of m_engines and a virtual call through it. A
+123-byte SVG with eight scripts was reported to crash this way on
+Windows, and a 435-byte one with six font sizes does on macOS.
+
+Look the engine up through loadedEngine() in every function that takes
+the index from a glyph. It loads the engine as QPainter does (the
+fallback families are the same for the same request, so the index names
+the same font) and returns nullptr for an index this instance lacks; such
+a run is skipped. Requires isValidEngineIndex() and the bounds checks of
+the two upstream backports before this patch.
+
+diff --git a/src/gui/text/qfontengine.cpp b/src/gui/text/qfontengine.cpp
+index c537c683..f1608fde 100644
+--- a/src/gui/text/qfontengine.cpp
++++ b/src/gui/text/qfontengine.cpp
+@@ -2064,6 +2064,17 @@ bool QFontEngineMulti::isValidEngineIndex(int at)
+     return at >= 0 && at < m_engines.size();
+ }
+ 
++// Glyphs keep their engine index, but the font cache may have dropped the instance that shaped
++// them: load the engine here as well, and let the caller skip an index this instance lacks.
++QFontEngine *QFontEngineMulti::loadedEngine(int at) const
++{
++    QFontEngineMulti *that = const_cast<QFontEngineMulti *>(this);
++    if (!that->isValidEngineIndex(at))
++        return nullptr;
++    that->ensureEngineAt(at);
++    return m_engines.at(at);
++}
++
+ QFontEngine *QFontEngineMulti::loadEngine(int at)
+ {
+     QFontDef request(fontDef);
+@@ -2122,9 +2133,8 @@ glyph_t QFontEngineMulti::glyphIndex(uint ucs4) const
+ 
+ QString QFontEngineMulti::glyphName(glyph_t glyph) const
+ {
+-    const int which = highByte(glyph);
+-    const_cast<QFontEngineMulti *>(this)->ensureEngineAt(which);
+-    return engine(which)->glyphName(stripped(glyph));
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->glyphName(stripped(glyph)) : QString();
+ }
+ 
+ glyph_t QFontEngineMulti::findGlyph(QLatin1StringView name) const
+@@ -2355,7 +2365,9 @@ glyph_metrics_t QFontEngineMulti::boundingBox(const QGlyphLayout &glyphs)
+             glyphs.glyphs[i] = stripped(glyphs.glyphs[i]);
+ 
+         // merge the bounding box for this run
+-        const glyph_metrics_t gm = engine(which)->boundingBox(glyphs.mid(start, end - start));
++        QFontEngine *fe = loadedEngine(which);
++        const glyph_metrics_t gm = fe ? fe->boundingBox(glyphs.mid(start, end - start))
++                                      : glyph_metrics_t();
+ 
+         overall.x = qMin(overall.x, gm.x);
+         overall.y = qMin(overall.y, gm.y);
+@@ -2380,7 +2392,9 @@ glyph_metrics_t QFontEngineMulti::boundingBox(const QGlyphLayout &glyphs)
+         glyphs.glyphs[i] = stripped(glyphs.glyphs[i]);
+ 
+     // merge the bounding box for this run
+-    const glyph_metrics_t gm = engine(which)->boundingBox(glyphs.mid(start, end - start));
++    QFontEngine *fe = loadedEngine(which);
++    const glyph_metrics_t gm = fe ? fe->boundingBox(glyphs.mid(start, end - start))
++                                  : glyph_metrics_t();
+ 
+     overall.x = qMin(overall.x, gm.x);
+     overall.y = qMin(overall.y, gm.y);
+@@ -2400,9 +2414,8 @@ glyph_metrics_t QFontEngineMulti::boundingBox(const QGlyphLayout &glyphs)
+ 
+ void QFontEngineMulti::getGlyphBearings(glyph_t glyph, qreal *leftBearing, qreal *rightBearing)
+ {
+-    int which = highByte(glyph);
+-    ensureEngineAt(which);
+-    engine(which)->getGlyphBearings(stripped(glyph), leftBearing, rightBearing);
++    if (QFontEngine *fe = loadedEngine(highByte(glyph)))
++        fe->getGlyphBearings(stripped(glyph), leftBearing, rightBearing);
+ }
+ 
+ void QFontEngineMulti::addOutlineToPath(qreal x, qreal y, const QGlyphLayout &glyphs,
+@@ -2431,7 +2444,8 @@ void QFontEngineMulti::addOutlineToPath(qreal x, qreal y, const QGlyphLayout &gl
+         // set the high byte to zero
+         for (i = start; i < end; ++i)
+             glyphs.glyphs[i] = stripped(glyphs.glyphs[i]);
+-        engine(which)->addOutlineToPath(x, y, glyphs.mid(start, end - start), path, flags);
++        if (QFontEngine *fe = loadedEngine(which))
++            fe->addOutlineToPath(x, y, glyphs.mid(start, end - start), path, flags);
+         // reset the high byte for all glyphs and update x and y
+         const int hi = which << 24;
+         for (i = start; i < end; ++i)
+@@ -2456,7 +2470,8 @@ void QFontEngineMulti::addOutlineToPath(qreal x, qreal y, const QGlyphLayout &gl
+     for (i = start; i < end; ++i)
+         glyphs.glyphs[i] = stripped(glyphs.glyphs[i]);
+ 
+-    engine(which)->addOutlineToPath(x, y, glyphs.mid(start, end - start), path, flags);
++    if (QFontEngine *fe = loadedEngine(which))
++        fe->addOutlineToPath(x, y, glyphs.mid(start, end - start), path, flags);
+ 
+     // reset the high byte for all glyphs
+     const int hi = which << 24;
+@@ -2482,7 +2497,8 @@ void QFontEngineMulti::recalcAdvances(QGlyphLayout *glyphs, QFontEngine::ShaperF
+             glyphs->glyphs[i] = stripped(glyphs->glyphs[i]);
+ 
+         QGlyphLayout offs = glyphs->mid(start, end - start);
+-        engine(which)->recalcAdvances(&offs, flags);
++        if (QFontEngine *fe = loadedEngine(which))
++            fe->recalcAdvances(&offs, flags);
+ 
+         // reset the high byte for all glyphs and update x and y
+         const int hi = which << 24;
+@@ -2499,7 +2515,8 @@ void QFontEngineMulti::recalcAdvances(QGlyphLayout *glyphs, QFontEngine::ShaperF
+         glyphs->glyphs[i] = stripped(glyphs->glyphs[i]);
+ 
+     QGlyphLayout offs = glyphs->mid(start, end - start);
+-    engine(which)->recalcAdvances(&offs, flags);
++    if (QFontEngine *fe = loadedEngine(which))
++        fe->recalcAdvances(&offs, flags);
+ 
+     // reset the high byte for all glyphs
+     const int hi = which << 24;
+@@ -2525,7 +2542,8 @@ void QFontEngineMulti::doKerning(QGlyphLayout *glyphs, QFontEngine::ShaperFlags
+             glyphs->glyphs[i] = stripped(glyphs->glyphs[i]);
+ 
+         QGlyphLayout offs = glyphs->mid(start, end - start);
+-        engine(which)->doKerning(&offs, flags);
++        if (QFontEngine *fe = loadedEngine(which))
++            fe->doKerning(&offs, flags);
+ 
+         // reset the high byte for all glyphs and update x and y
+         const int hi = which << 24;
+@@ -2542,7 +2560,8 @@ void QFontEngineMulti::doKerning(QGlyphLayout *glyphs, QFontEngine::ShaperFlags
+         glyphs->glyphs[i] = stripped(glyphs->glyphs[i]);
+ 
+     QGlyphLayout offs = glyphs->mid(start, end - start);
+-    engine(which)->doKerning(&offs, flags);
++    if (QFontEngine *fe = loadedEngine(which))
++        fe->doKerning(&offs, flags);
+ 
+     // reset the high byte for all glyphs
+     const int hi = which << 24;
+@@ -2552,8 +2571,8 @@ void QFontEngineMulti::doKerning(QGlyphLayout *glyphs, QFontEngine::ShaperFlags
+ 
+ glyph_metrics_t QFontEngineMulti::boundingBox(glyph_t glyph)
+ {
+-    const int which = highByte(glyph);
+-    return engine(which)->boundingBox(stripped(glyph));
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->boundingBox(stripped(glyph)) : glyph_metrics_t();
+ }
+ 
+ QFixed QFontEngineMulti::emSquareSize() const
+@@ -2636,36 +2655,36 @@ bool QFontEngineMulti::canRender(const QChar *string, int len) const
+ 
+ QImage QFontEngineMulti::alphaMapForGlyph(glyph_t glyph)
+ {
+-    const int which = highByte(glyph);
+-    return engine(which)->alphaMapForGlyph(stripped(glyph));
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->alphaMapForGlyph(stripped(glyph)) : QImage();
+ }
+ 
+ QImage QFontEngineMulti::alphaMapForGlyph(glyph_t glyph, const QFixedPoint &subPixelPosition)
+ {
+-    const int which = highByte(glyph);
+-    return engine(which)->alphaMapForGlyph(stripped(glyph), subPixelPosition);
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->alphaMapForGlyph(stripped(glyph), subPixelPosition) : QImage();
+ }
+ 
+ QImage QFontEngineMulti::alphaMapForGlyph(glyph_t glyph, const QTransform &t)
+ {
+-    const int which = highByte(glyph);
+-    return engine(which)->alphaMapForGlyph(stripped(glyph), t);
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->alphaMapForGlyph(stripped(glyph), t) : QImage();
+ }
+ 
+ QImage QFontEngineMulti::alphaMapForGlyph(glyph_t glyph,
+                                           const QFixedPoint &subPixelPosition,
+                                           const QTransform &t)
+ {
+-    const int which = highByte(glyph);
+-    return engine(which)->alphaMapForGlyph(stripped(glyph), subPixelPosition, t);
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->alphaMapForGlyph(stripped(glyph), subPixelPosition, t) : QImage();
+ }
+ 
+ QImage QFontEngineMulti::alphaRGBMapForGlyph(glyph_t glyph,
+                                              const QFixedPoint &subPixelPosition,
+                                              const QTransform &t)
+ {
+-    const int which = highByte(glyph);
+-    return engine(which)->alphaRGBMapForGlyph(stripped(glyph), subPixelPosition, t);
++    QFontEngine *fe = loadedEngine(highByte(glyph));
++    return fe ? fe->alphaRGBMapForGlyph(stripped(glyph), subPixelPosition, t) : QImage();
+ }
+ 
+ QList<QFontVariableAxis> QFontEngineMulti::variableAxes() const
+diff --git a/src/gui/text/qfontengine_p.h b/src/gui/text/qfontengine_p.h
+index 862ab5f1..a74c89c6 100644
+--- a/src/gui/text/qfontengine_p.h
++++ b/src/gui/text/qfontengine_p.h
+@@ -526,6 +526,8 @@ protected:
+     virtual QFontEngine *loadEngine(int at);
+ 
+ private:
++    QFontEngine *loadedEngine(int at) const;
++
+     QList<QFontEngine *> m_engines;
+     QStringList m_fallbackFamilies;
+     const int m_script;
