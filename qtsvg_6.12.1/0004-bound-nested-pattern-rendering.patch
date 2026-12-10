@@ -1,0 +1,60 @@
+Bound nested pattern rendering.
+
+Telegram-originated hardening, not an upstream backport.
+QSvgPattern::renderPattern() applies the styles of every ancestor of the
+<pattern> through applyStyleRecursive(). An ancestor whose fill or stroke
+references another pattern renders that one from QSvgFillStyle::apply() or
+QSvgStrokeStyle::apply(), its ancestors can reference a third, and so on.
+remainingNestedNodes only changes in QSvgNode::draw(), which this path
+never enters, and m_isRendering only stops a pattern from rendering
+itself, so a chain of distinct patterns recursed without a bound: about
+700 levels overflow a 512 KiB thread stack, and an ancestor with both a
+fill and a stroke doubles the renders with every level (22 levels of a
+2.5 KB file took 26 s).
+
+For untrusted documents stop at QtSvg::renderingMaxNestedNodes patterns
+rendering inside one another on a thread, and at
+QtSvg::renderingMaxNestedPatterns (1024) patterns rendered, at all depths
+together, inside one outermost pattern. A refused pattern is the null
+image patternImage() already returns for an empty tile, which paints
+nothing.
+
+diff --git a/src/svg/qsvgstructure.cpp b/src/svg/qsvgstructure.cpp
+index 3cd982e..f31245b 100644
+--- a/src/svg/qsvgstructure.cpp
++++ b/src/svg/qsvgstructure.cpp
+@@ -1070,6 +1070,20 @@ QImage QSvgPattern::renderPattern(QSize size, std::pair<qreal, qreal> scale, con
+     if (size.isEmpty() || !qIsFinite(scale.first) || !qIsFinite(scale.second))
+         return defaultPattern();
+ 
++    // The styles applied below can render further patterns without passing QSvgNode::draw(),
++    // at any depth and twice a level through fill and stroke, so bound both.
++    Q_CONSTINIT static thread_local int nesting = 0;
++    Q_CONSTINIT static thread_local int nestedRenders = 0;
++    if (nesting == 0) {
++        nestedRenders = 0;
++    } else if (!states.trustedSource
++               && (nesting >= QtSvg::renderingMaxNestedNodes
++                   || ++nestedRenders > QtSvg::renderingMaxNestedPatterns)) {
++        qCWarning(lcSvgDraw) << "Too many nested patterns, ignoring";
++        return QImage();
++    }
++    QScopedValueRollback<int> nestingGuard(nesting, nesting + 1);
++
+     // Allocate a QImage to draw the pattern in with the calculated size.
+     QImage pattern;
+     if (!QSvgRenderBudget::allocateImage(states, size, QImage::Format_ARGB32, &pattern)) {
+diff --git a/src/svg/qtsvgglobal_p.h b/src/svg/qtsvgglobal_p.h
+index 1911c20..5c0588e 100644
+--- a/src/svg/qtsvgglobal_p.h
++++ b/src/svg/qtsvgglobal_p.h
+@@ -45,6 +45,9 @@ enum class OffsetRotateType : quint32 {
+ 
+ constexpr quint8 renderingMaxNestedNodes = 32;
+ 
++// Patterns one pattern of an untrusted document may render inside itself, at all depths.
++constexpr int renderingMaxNestedPatterns = 1024;
++
+ // Live offscreen image storage of one document scales with its root paint device.
+ constexpr qint64 renderingMinMemoryBudget = qint64(96) << 20;
+ constexpr qint64 renderingMaxMemoryBudget = qint64(768) << 20;
