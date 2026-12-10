@@ -1,0 +1,22 @@
+Subject: Reject HEVC slices of a picture that is not the current one
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Tue, 17 Nov 2026 00:34:44 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/1ab2694560f75eadcf23f33718a737d0ec4bfeca
+Backport to release/8.1, which does not have it as of 22b33bc196; applies
+unchanged. A continuation slice of one layer no longer decodes into that
+layer's frame with the PPS of a picture another layer started since.
+
+diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
+index d69abd84c9..f3b932a4f5 100644
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -3600,7 +3600,7 @@ static int decode_slice(HEVCContext *s, unsigned nal_idx, GetBitContext *gb)
+         ret = hevc_frame_start(s, l, nal_idx);
+         if (ret < 0)
+             return ret;
+-    } else if (!l->cur_frame) {
++    } else if (!l->cur_frame || l->cur_frame != s->cur_frame) {
+         av_log(s->avctx, AV_LOG_ERROR, "First slice in a frame missing.\n");
+         return AVERROR_INVALIDDATA;
+     }
