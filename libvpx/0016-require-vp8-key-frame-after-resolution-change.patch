@@ -1,0 +1,14 @@
+Upstream: https://github.com/webmproject/libvpx/commit/225a04c27087679f42ace01e75a4185cf653b95c
+
+diff --git a/vp8/vp8_dx_iface.c b/vp8/vp8_dx_iface.c
+index 7baf5c9ef..e6f9a3629 100644
+--- a/vp8/vp8_dx_iface.c
++++ b/vp8/vp8_dx_iface.c
+@@ -430,6 +430,7 @@ static vpx_codec_err_t vp8_decode(vpx_codec_alg_priv_t *ctx,
+         }
+ #endif
+ 
++        pbi->decoded_key_frame = 0;
+         if (vp8_alloc_frame_buffers(pc, pc->Width, pc->Height)) {
+           vpx_internal_error(&pc->error, VPX_CODEC_MEM_ERROR,
+                              "Failed to allocate frame buffers");
