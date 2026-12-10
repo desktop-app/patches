@@ -1,8 +1,8 @@
 diff --git a/src/corelib/kernel/qeventdispatcher_win.cpp b/src/corelib/kernel/qeventdispatcher_win.cpp
-index 50fed9a00..561830bf7 100644
+index ab6ef0c7..6704f93a 100644
 --- a/src/corelib/kernel/qeventdispatcher_win.cpp
 +++ b/src/corelib/kernel/qeventdispatcher_win.cpp
-@@ -85,7 +85,17 @@ void WINAPI QT_WIN_CALLBACK qt_fast_timer_proc(uint timerId, uint /*reserved*/,
+@@ -272,7 +272,17 @@ void WINAPI QT_WIN_CALLBACK qt_fast_timer_proc(uint timerId, uint /*reserved*/,
          return;
      auto t = reinterpret_cast<WinTimerInfo*>(user);
      Q_ASSERT(t);
@@ -21,7 +21,7 @@ index 50fed9a00..561830bf7 100644
  }
  
  LRESULT QT_WIN_CALLBACK qt_internal_proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp)
-@@ -361,12 +371,12 @@ void QEventDispatcherWin32Private::registerTimer(WinTimerInfo *t)
+@@ -548,12 +558,12 @@ void QEventDispatcherWin32Private::registerTimer(WinTimerInfo *t)
          // optimization for single-shot-zero-timer
          QCoreApplication::postEvent(q, new QZeroTimerEvent(t->timerId));
          ok = true;
@@ -36,7 +36,7 @@ index 50fed9a00..561830bf7 100644
  
          if (!ok)
              qWarning("QEventDispatcherWin32Private::registerTimer: Failed "
-@@ -387,16 +397,34 @@ void QEventDispatcherWin32Private::registerTimer(WinTimerInfo *t)
+@@ -580,16 +590,34 @@ void QEventDispatcherWin32Private::registerTimer(WinTimerInfo *t)
  
  void QEventDispatcherWin32Private::unregisterTimer(WinTimerInfo *t)
  {
@@ -56,11 +56,11 @@ index 50fed9a00..561830bf7 100644
      } else {
 -        KillTimer(internalHwnd, t->timerId);
 +        KillTimer(internalHwnd, tTimerId);
-+    }
+     }
 +    if (tUseFastTimer && !t->inTimerEvent) {
 +        // sendTimerEvent locks the mutex in case of t->inTimerEvent.
 +        t->fastTimerMutex.lock();
-     }
++    }
 +    // Upon fastTimerMutex unlock qt_fast_timer_proc may delete 't'.
      t->timerId = -1;
 -    if (!t->inTimerEvent)
@@ -77,8 +77,8 @@ index 50fed9a00..561830bf7 100644
          delete t;
  }
  
-@@ -417,15 +445,28 @@ void QEventDispatcherWin32Private::sendTimerEvent(int timerId)
-         calculateNextTimeout(t, qt_msectime());
+@@ -624,15 +652,28 @@ void QEventDispatcherWin32Private::sendTimerEvent(int timerId)
+         }
  
          QTimerEvent e(t->timerId);
 +
@@ -107,19 +107,18 @@ index 50fed9a00..561830bf7 100644
      }
  }
  
-@@ -896,7 +937,9 @@ bool QEventDispatcherWin32::event(QEvent *e)
+@@ -1127,7 +1168,8 @@ bool QEventDispatcherWin32::event(QEvent *e)
  
              // timer could have been removed
              if (t->timerId == -1) {
 -                delete t;
-+                if (t->fastTimerId == 0) {
++                if (t->fastTimerId == 0)
 +                    delete t;
-+                }
              } else {
                  if (t->interval == 0 && t->inTimerEvent) {
                      // post the next zero timer event as long as the timer was not restarted
 diff --git a/src/corelib/kernel/qeventdispatcher_win_p.h b/src/corelib/kernel/qeventdispatcher_win_p.h
-index 91f0e960d..e1f7138d3 100644
+index 1355c822..d0a22f63 100644
 --- a/src/corelib/kernel/qeventdispatcher_win_p.h
 +++ b/src/corelib/kernel/qeventdispatcher_win_p.h
 @@ -20,6 +20,7 @@
@@ -127,10 +126,10 @@ index 91f0e960d..e1f7138d3 100644
  #include "QtCore/qhash.h"
  #include "QtCore/qatomic.h"
 +#include "QtCore/qmutex.h"
+ #include "QtCore/qsharedpointer.h"
  
  #include "qabstracteventdispatcher_p.h"
- 
-@@ -93,6 +94,7 @@ struct WinTimerInfo {                           // internal timer info
+@@ -95,6 +96,7 @@ struct WinTimerInfo {                           // internal timer info
      int timerId;
      Qt::TimerType timerType;
      UINT fastTimerId;
