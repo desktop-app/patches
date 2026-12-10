@@ -1,0 +1,28 @@
+Upstream: https://github.com/qt/qtbase/commit/0c02ded8aeb1a03ab268eb3b7f4ed04bf2222cfa
+
+diff --git a/src/gui/text/qfontengine.cpp b/src/gui/text/qfontengine.cpp
+index c8ec9b29..4342670b 100644
+--- a/src/gui/text/qfontengine.cpp
++++ b/src/gui/text/qfontengine.cpp
+@@ -2045,6 +2045,8 @@ void QFontEngineMulti::ensureEngineAt(int at)
+     if (!m_fallbackFamiliesQueried && at > 0)
+         ensureFallbackFamiliesQueried();
+     Q_ASSERT(at < m_engines.size());
++    if (at < 0 || at >= m_engines.size())
++        return;
+     if (!m_engines.at(at)) {
+         QFontEngine *engine = loadEngine(at);
+         if (!engine)
+diff --git a/src/gui/text/qfontengine_p.h b/src/gui/text/qfontengine_p.h
+index 4907e5c6..1bcdef61 100644
+--- a/src/gui/text/qfontengine_p.h
++++ b/src/gui/text/qfontengine_p.h
+@@ -513,7 +513,7 @@ public:
+     static uchar highByte(glyph_t glyph); // Used for determining engine
+ 
+     inline QFontEngine *engine(int at) const
+-    { Q_ASSERT(at < m_engines.size()); return m_engines.at(at); }
++    { Q_ASSERT(at < m_engines.size()); return m_engines.value(at); }
+ 
+     void ensureEngineAt(int at);
+ 
