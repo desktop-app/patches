@@ -21,6 +21,7 @@ chmod a+x $FullExecPath/../gas-preprocessor/cpp
 --disable-network \
 --disable-autodetect \
 --disable-everything \
+--disable-iamf \
 --enable-d3d11va \
 --enable-dxva2 \
 --enable-ffnvcodec \
