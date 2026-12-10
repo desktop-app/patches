@@ -1,0 +1,101 @@
+Upstream: https://github.com/qt/qtbase/commit/430f0564c0bba077ca49976ee061865ab480f784
+
+diff --git a/src/gui/text/qfontengine.cpp b/src/gui/text/qfontengine.cpp
+index 4342670b..c537c683 100644
+--- a/src/gui/text/qfontengine.cpp
++++ b/src/gui/text/qfontengine.cpp
+@@ -2057,6 +2057,13 @@ void QFontEngineMulti::ensureEngineAt(int at)
+     }
+ }
+ 
++bool QFontEngineMulti::isValidEngineIndex(int at)
++{
++    if (!m_fallbackFamiliesQueried && at > 0)
++        ensureFallbackFamiliesQueried();
++    return at >= 0 && at < m_engines.size();
++}
++
+ QFontEngine *QFontEngineMulti::loadEngine(int at)
+ {
+     QFontDef request(fontDef);
+diff --git a/src/gui/text/qfontengine_p.h b/src/gui/text/qfontengine_p.h
+index 1bcdef61..862ab5f1 100644
+--- a/src/gui/text/qfontengine_p.h
++++ b/src/gui/text/qfontengine_p.h
+@@ -516,6 +516,7 @@ public:
+     { Q_ASSERT(at < m_engines.size()); return m_engines.value(at); }
+ 
+     void ensureEngineAt(int at);
++    bool isValidEngineIndex(int at);
+ 
+     static QFontEngine *createMultiFontEngine(QFontEngine *fe, int script);
+ 
+diff --git a/src/gui/text/qtextlayout.cpp b/src/gui/text/qtextlayout.cpp
+index bbaf4aac..9a17e120 100644
+--- a/src/gui/text/qtextlayout.cpp
++++ b/src/gui/text/qtextlayout.cpp
+@@ -2596,13 +2596,16 @@ QList<QGlyphRun> QTextLine::glyphRuns(int from,
+                         continue;
+ 
+                     QGlyphLayout subLayout = glyphLayout.mid(start, end - start + 1);
+-                    multiFontEngine->ensureEngineAt(which);
+ 
+                     QGlyphRun::GlyphRunFlags subFlags = flags;
+                     if (start == 0 && startsInsideLigature)
+                         subFlags |= QGlyphRun::SplitLigature;
+ 
+-                    {
++                    // Glyphs shaped on another thread before the fallback fonts changed may
++                    // refer to engines that do not exist here. The text has to be laid out
++                    // again anyway, so skip them.
++                    if (multiFontEngine->isValidEngineIndex(which)) {
++                        multiFontEngine->ensureEngineAt(which);
+                         QGlyphRun glyphRun = glyphRunWithInfo(multiFontEngine->engine(which),
+                                                               eng->text,
+                                                               subLayout,
+@@ -2634,27 +2637,29 @@ QList<QGlyphRun> QTextLine::glyphRuns(int from,
+                 }
+ 
+                 QGlyphLayout subLayout = glyphLayout.mid(start, end - start + 1);
+-                multiFontEngine->ensureEngineAt(which);
+ 
+                 QGlyphRun::GlyphRunFlags subFlags = flags;
+                 if ((start == 0 && startsInsideLigature) || endsInsideLigature)
+                     subFlags |= QGlyphRun::SplitLigature;
+ 
+-                QGlyphRun glyphRun = glyphRunWithInfo(multiFontEngine->engine(which),
+-                                                      eng->text,
+-                                                      subLayout,
+-                                                      pos,
+-                                                      subFlags,
+-                                                      retrievalFlags,
+-                                                      x,
+-                                                      width,
+-                                                      glyphsStart + start,
+-                                                      glyphsStart + end,
+-                                                      logClusters + relativeFrom,
+-                                                      relativeFrom + si.position,
+-                                                      relativeTo - relativeFrom + 1);
+-                if (!glyphRun.isEmpty())
+-                    glyphRuns.append(glyphRun);
++                if (multiFontEngine->isValidEngineIndex(which)) {
++                    multiFontEngine->ensureEngineAt(which);
++                    QGlyphRun glyphRun = glyphRunWithInfo(multiFontEngine->engine(which),
++                                                          eng->text,
++                                                          subLayout,
++                                                          pos,
++                                                          subFlags,
++                                                          retrievalFlags,
++                                                          x,
++                                                          width,
++                                                          glyphsStart + start,
++                                                          glyphsStart + end,
++                                                          logClusters + relativeFrom,
++                                                          relativeFrom + si.position,
++                                                          relativeTo - relativeFrom + 1);
++                    if (!glyphRun.isEmpty())
++                        glyphRuns.append(glyphRun);
++                }
+             } else {
+                 if (startsInsideLigature || endsInsideLigature)
+                     flags |= QGlyphRun::SplitLigature;
