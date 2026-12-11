@@ -1,0 +1,538 @@
+diff --git a/src/svg/CMakeLists.txt b/src/svg/CMakeLists.txt
+index 7114c354..6d83c79d 100644
+--- a/src/svg/CMakeLists.txt
++++ b/src/svg/CMakeLists.txt
+@@ -13,6 +13,7 @@ elseif(NOT TARGET WrapZLIB::WrapZLIB)
+ endif()
+ 
+ qt_internal_add_module(Svg
++    EXCEPTIONS
+     SOURCES
+         qsvgfont.cpp qsvgfont_p.h
+         qsvggenerator.cpp qsvggenerator.h
+@@ -26,6 +27,7 @@ qt_internal_add_module(Svg
+         qsvgdrawscope_p.h
+         qsvgpaintserver.cpp qsvgpaintserver_p.h
+         qsvgdocument.cpp qsvgdocument_p.h
++        qtdsvgloader.cpp qtdsvgloader_p.h
+         qsvganimate.cpp qsvganimate_p.h
+         qsvghelper_p.h
+         qsvgutils_p.h
+diff --git a/src/svg/qsvgdocument.cpp b/src/svg/qsvgdocument.cpp
+index 39afc670..8066188c 100644
+--- a/src/svg/qsvgdocument.cpp
++++ b/src/svg/qsvgdocument.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+ 
+ #include "qsvgdocument_p.h"
++#include "qtdsvgloader_p.h"
+ 
+ #include "qsvgdrawscope_p.h"
+ #include "qsvghandler_p.h"
+@@ -192,6 +193,12 @@ std::unique_ptr<QSvgDocument> QSvgDocument::load(const QString &fileName, QtSvg:
+         return doc;
+     }
+ 
++    if (options.testFlag(QtSvg::UseTdSvg)) {
++        if (auto tdsvgDoc = qt_svg_load_tdsvg(file.read(8 * 1024 * 1024 + 1), options))
++            return tdsvgDoc;
++        file.seek(0);
++    }
++
+     if (fileName.endsWith(QLatin1String(".svgz"), Qt::CaseInsensitive)
+             || fileName.endsWith(QLatin1String(".svg.gz"), Qt::CaseInsensitive)) {
+         return load(qt_inflateSvgzDataFrom(&file));
+@@ -213,6 +220,10 @@ std::unique_ptr<QSvgDocument> QSvgDocument::load(const QByteArray &contents, QtS
+                                          QtSvg::AnimatorType type)
+ {
+     std::unique_ptr<QSvgDocument> doc;
++    if (options.testFlag(QtSvg::UseTdSvg)) {
++        if (auto tdsvgDoc = qt_svg_load_tdsvg(contents, options))
++            return tdsvgDoc;
++    }
+     QByteArray svg;
+     // Check for gzip magic number and inflate if appropriate
+     if (contents.startsWith("\x1f\x8b")) {
+@@ -241,6 +252,9 @@ std::unique_ptr<QSvgDocument> QSvgDocument::load(const QByteArray &contents, QtS
+ std::unique_ptr<QSvgDocument> QSvgDocument::load(QXmlStreamReader *contents, QtSvg::Options options,
+                                          QtSvg::AnimatorType type)
+ {
++    // Explicit Rust mode never falls back to the C++ XML parser.
++    if (options.testFlag(QtSvg::UseTdSvg))
++        return {};
+     QSvgHandler handler(contents, options, type);
+ 
+     std::unique_ptr<QSvgDocument> doc;
+diff --git a/src/svg/qtdsvgloader.cpp b/src/svg/qtdsvgloader.cpp
+new file mode 100644
+index 00000000..a5fb1928
+--- /dev/null
++++ b/src/svg/qtdsvgloader.cpp
+@@ -0,0 +1,402 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Experimental: convert bounded Rust IR into Qt's existing SVG document tree.
++#include "qtdsvgloader_p.h"
++#include <QtSvg/private/qsvggraphics_p.h>
++#include <QtSvg/private/qsvgstructure_p.h>
++#include <QtSvg/private/qsvgstyle_p.h>
++#include <QtGui/QBrush>
++#include <QtGui/QPainterPath>
++#include <QtGui/private/qguisvg_p.h>
++#include <QtGui/QPolygonF>
++#include <QtCore/QLineF>
++#include <QtCore/QtMath>
++#include <QtCore/QByteArray>
++#include <atomic>
++#include <cstring>
++#include <cmath>
++#include <cstdint>
++#include <limits>
++#include <stdexcept>
++
++QT_BEGIN_NAMESPACE
++namespace {
++std::atomic<const QtSvg::TdSvgApi *> registeredApi{nullptr};
++struct BadInput {};
++class Reader {
++public:
++    Reader(const uint32_t *p, size_t n) : data(p), size(n) {
++        if (!p || n > 8u*1024u*1024u) throw BadInput{};
++    }
++    uint32_t u() {
++        if (pos == size) throw BadInput{};
++        return data[pos++];
++    }
++    float f() {
++        const auto bits = u();
++        float v;
++        std::memcpy(&v, &bits, sizeof(v));
++        if (!std::isfinite(v) || std::abs(v) > 1.e7f) throw BadInput{};
++        return v;
++    }
++    double d() {
++        if(size-pos<2)throw BadInput{};
++        const uint64_t lo=data[pos],hi=data[pos+1];
++        pos+=2;
++        const auto bits=lo | (hi<<32);
++        double v;
++        std::memcpy(&v, &bits, sizeof(v));
++        if(!std::isfinite(v) || std::abs(v)>1.e7) throw BadInput{};
++        return v;
++    }
++    float unit() {
++        const auto v = f();
++        if (v < 0.f || v > 1.f) throw BadInput{};
++        return v;
++    }
++    int count(uint32_t limit) {
++        const auto n = u();
++        if (n > limit || n > size-pos) throw BadInput{};
++        return int(n);
++    }
++    QPointF point64() {
++        const auto x=d(), y=d();
++        return QPointF(x,y);
++    }
++    QPointF point() {
++        const auto x=f(), y=f();
++        return QPointF(x,y);
++    }
++    QTransform transform() {
++        const auto a=f(), b=f(), c=f(), d=f(), e=f(), g=f();
++        return QTransform(a,b,c,d,e,g);
++    }
++    QTransform transform64() {
++        const auto a=d(), b=d(), c=d(), e=d(), x=d(), y=d();
++        return QTransform(a,b,c,e,x,y);
++    }
++    QTransform groupTransform() {
++        const auto tag=u();
++        if(tag==0)return transform();
++        if(tag!=1)throw BadInput{};
++        QTransform result;
++        const auto n=count(1024);
++        for(int i=0;i<n;++i) {
++            switch(u()){
++            case 0:{
++                const auto a=d(),b=d(),c=d(),e=d(),x=d(),y=d();
++                result=QTransform(a,b,c,e,x,y)*result;break;
++            }
++            case 1:{const auto x=d(),y=d();result.translate(x,y);break;}
++            case 2:{const auto x=d(),y=d();result.scale(x,y);break;}
++            case 3:result.rotate(d());break;
++            case 4:result.shear(qTan(qDegreesToRadians(d())),0);break;
++            case 5:result.shear(0,qTan(qDegreesToRadians(d())));break;
++            default:throw BadInput{};
++            }
++            for(auto v:{result.m11(),result.m12(),result.m21(),result.m22(),result.dx(),result.dy()})
++                if(!std::isfinite(v)||std::abs(v)>1.e7)throw BadInput{};
++        }
++        return result;
++    }
++    QColor color() {
++        const auto v=u();
++        if (v > 0xffffffu) throw BadInput{};
++        return QColor::fromRgb(v | 0xff000000u);
++    }
++    QBrush brush() {
++        const auto tag=u();
++        if (tag==0) return Qt::NoBrush;
++        if (tag==1) return QBrush(color());
++        if (tag!=2 && tag!=3) throw BadInput{};
++        std::unique_ptr<QGradient> gradient;
++        if (tag==2) {
++            const auto start=point64(), end=point64();
++            gradient=std::make_unique<QLinearGradient>(start,end);
++        } else {
++            const auto center=point64();
++            const auto radius=d();
++            const auto focus=point64();
++            const auto fr=d();
++            if(radius<=0 || fr<0) throw BadInput{};
++            gradient=std::make_unique<QRadialGradient>(center,radius,focus,fr);
++        }
++        const auto objectMode=u();
++        if(objectMode>1)throw BadInput{};
++        const auto ts=transform64();
++        const auto spread=u();
++        switch(spread) {
++        case 0: gradient->setSpread(QGradient::PadSpread);break;
++        case 1: gradient->setSpread(QGradient::ReflectSpread);break;
++        case 2: gradient->setSpread(QGradient::RepeatSpread);break;
++        default: throw BadInput{};
++        }
++        gradient->setCoordinateMode(objectMode?QGradient::ObjectMode:QGradient::LogicalMode);
++        gradient->setInterpolationMode(QGradient::ComponentInterpolation);
++        const auto n=count(4096);
++        if (n==0) throw BadInput{};
++        QGradientStops stops;
++        stops.reserve(n);
++        for(int i=0;i<n;++i) {
++            const auto offset=unit();
++            auto c=color();
++            c.setAlphaF(unit());
++            stops.push_back({offset,c});
++        }
++        gradient->setStops(stops);
++        auto b=QBrush(*gradient);
++        b.setTransform(ts);
++        return b;
++    }
++
++    // Read a typed numeric path, preserving SVG arc parameters. The Qt helper
++    // receives checked numbers only; no C++ SVG/XML/path-string parser is called.
++    QPainterPath sourcePath() {
++        const auto n=count(32767);
++        const auto hint=u();
++        if(n==0 || hint>32767 || hint<uint32_t(n)) throw BadInput{};
++        QPainterPath path;
++        path.reserve(int(hint));
++        QPointF current, start, control;
++        char last=0;
++        bool hasMove=false;
++        for(int i=0;i<n;++i) {
++            const auto code=u();
++            if(code>127) throw BadInput{};
++            const auto ch=char(code);
++            const auto cmd=char(ch>='a'&&ch<='z'?ch-'a'+'A':ch);
++            const auto offset=(ch!=cmd)?current:QPointF();
++            auto pt=[&]{
++                const auto p=point64()+offset;
++                if(std::abs(p.x())>1.e7 || std::abs(p.y())>1.e7) throw BadInput{};
++                return p;
++            };
++            if(!hasMove && cmd!='M') throw BadInput{};
++            switch(cmd) {
++            case 'M':current=start=pt();path.moveTo(current);hasMove=true;break;
++            case 'L':current=pt();path.lineTo(current);break;
++            case 'H':current.setX(d()+offset.x());path.lineTo(current);break;
++            case 'V':current.setY(d()+offset.y());path.lineTo(current);break;
++            case 'C':{
++                const auto a=pt(),b=pt(),c=pt();path.cubicTo(a,b,c);
++                current=c;control=b;break;
++            }
++            case 'S':{
++                const auto a=last=='C'||last=='S'?2.*current-control:current;
++                const auto b=pt(),c=pt();path.cubicTo(a,b,c);
++                current=c;control=b;break;
++            }
++            case 'Q':{
++                const auto a=pt(),b=pt();path.quadTo(a,b);current=b;control=a;break;
++            }
++            case 'T':{
++                const auto a=last=='Q'||last=='T'?2.*current-control:current;
++                const auto b=pt();path.quadTo(a,b);current=b;control=a;break;
++            }
++            case 'A':{
++                const auto rx=d(),ry=d(),rotation=d();
++                const auto flags=u();
++                if(flags>3)throw BadInput{};
++                const auto end=pt();
++                QGuiSvg::pathArc(path,rx,ry,rotation,int(flags&1),int((flags>>1)&1),
++                    end.x(),end.y(),current.x(),current.y());
++                current=end;break;
++            }
++            case 'Z':current=start;path.closeSubpath();break;
++            default:throw BadInput{};
++            }
++            if(std::abs(current.x())>1.e7||std::abs(current.y())>1.e7
++                ||path.elementCount()>32767)throw BadInput{};
++            last=cmd;
++        }
++        path.setFillRule(Qt::WindingFill);
++        return path;
++    }
++    std::unique_ptr<QSvgNode> geometry(QSvgStructureNode *parent) {
++        const auto tag=u();
++        if(tag==1) return std::make_unique<QSvgPath>(parent,sourcePath());
++        if(tag==2||tag==3) {
++            const auto c=point64();
++            const auto rx=d();
++            const auto ry=tag==2?rx:d();
++            if(rx<=0||ry<=0)throw BadInput{};
++            const auto box=QRectF(c.x()-rx,c.y()-ry,rx*2,ry*2);
++            if(tag==2)return std::make_unique<QSvgCircle>(parent,box);
++            return std::make_unique<QSvgEllipse>(parent,box);
++        }
++        if(tag==4) {
++            const auto pos=point64();
++            const auto width=d(),height=d();
++            auto rx=d(),ry=d();
++            if(width<=0||height<=0||rx<0||ry<0)throw BadInput{};
++            rx=std::min(rx,width/2.);
++            ry=std::min(ry,height/2.);
++            rx*=100./(width/2.);
++            ry*=100./(height/2.);
++            return std::make_unique<QSvgRect>(parent,QRectF(pos,QSizeF(width,height)),rx,ry);
++        }
++        if(tag==5){
++            const auto a=point64(),b=point64();
++            return std::make_unique<QSvgLine>(parent,QLineF(a,b));
++        }
++        if(tag==6||tag==7){
++            const auto n=count(32767);
++            if(n<2)throw BadInput{};
++            QPolygonF poly;
++            poly.reserve(n);
++            for(int i=0;i<n;++i)poly.push_back(point64());
++            if(tag==6)return std::make_unique<QSvgPolygon>(parent,poly);
++            return std::make_unique<QSvgPolyline>(parent,poly);
++        }
++        if(tag!=0)throw BadInput{};
++        const auto n=count(500000);
++        if (n<2) throw BadInput{};
++        QPainterPath path;
++        path.reserve(n);
++        bool hasMove=false;
++        for(int i=0;i<n;++i) {
++            const auto kind=u();
++            if(!hasMove && kind!=0) throw BadInput{};
++            switch(kind) {
++            case 0: path.moveTo(point()); hasMove=true;break;
++            case 1: path.lineTo(point());break;
++            case 2: {const auto a=point(),b=point();path.quadTo(a,b);break;}
++            case 3: {const auto a=point(),b=point(),c=point();path.cubicTo(a,b,c);break;}
++            case 4: path.closeSubpath();break;
++            default: throw BadInput{};
++            }
++        }
++        return std::make_unique<QSvgPath>(parent,path);
++    }
++
++    void readPath(QSvgDocument *doc, QSvgStructureNode *parent) {
++        const auto fill=brush();
++        const auto fillOpacity=unit();
++        const auto rule=u();
++        if (rule>1) throw BadInput{};
++        const auto stroke=brush();
++        std::unique_ptr<QSvgStrokeStyle> ss;
++        if (stroke.style()!=Qt::NoBrush) {
++            const auto opacity=unit();
++            const auto width=d();
++            const auto miter=f(), offset=f();
++            if(width<=0 || miter<1) throw BadInput{};
++            const auto cap=u(),join=u();
++            if(cap>2 || join>2) throw BadInput{};
++            const auto n=count(4096);
++            QList<qreal> dashes;
++            dashes.reserve(n);
++            for (int i=0;i<n;++i) {
++                const auto value=f();
++                if (value<0) throw BadInput{};
++                dashes.push_back(value);
++            }
++            ss=std::make_unique<QSvgStrokeStyle>();
++            ss->setStroke(stroke);
++            ss->setOpacity(opacity);
++            ss->setWidth(width);
++            ss->setMiterLimit(miter);
++            ss->setLineCap(cap==0?Qt::FlatCap:cap==1?Qt::RoundCap:Qt::SquareCap);
++            ss->setLineJoin(join==0?Qt::SvgMiterJoin:join==1?Qt::RoundJoin:Qt::BevelJoin);
++            if (n) {
++                ss->setDashArray(dashes);
++                ss->setDashOffset(offset);
++            } else {
++                ss->setDashArrayNone();
++            }
++        }
++        auto node=geometry(parent);
++        if (fill.style()!=Qt::SolidPattern || fill.color()!=Qt::black
++            || fillOpacity!=1.f || rule!=0) {
++            auto fs=std::make_unique<QSvgFillStyle>();
++            fs->setBrush(fill);
++            fs->setFillOpacity(fillOpacity);
++            fs->setFillRule(rule?Qt::OddEvenFill:Qt::WindingFill);
++            node->appendStyleProperty(std::move(fs));
++        }
++        if (ss) node->appendStyleProperty(std::move(ss));
++        parent->addChild(doc,std::move(node),QString());
++    }
++    void group(QSvgDocument *doc,QSvgStructureNode *parent,int depth) {
++        if(depth>48) throw BadInput{};
++        const auto ts=groupTransform();
++        const auto opacity=unit();
++        std::unique_ptr<QSvgG> holder;
++        auto *current=parent;
++        // The normalized group has no inherited style; identity groups can be folded.
++        if(!ts.isIdentity() || opacity!=1.f) {
++            holder=std::make_unique<QSvgG>(parent);
++            if(!ts.isIdentity())
++                holder->appendStyleProperty(std::make_unique<QSvgTransformStyle>(ts));
++            if(opacity!=1.f)
++                holder->appendStyleProperty(std::make_unique<QSvgOpacityStyle>(opacity));
++            current=holder.get();
++        }
++        for (;;) {
++            switch(u()) {
++            case 1: group(doc,current,depth+1);break;
++            case 2: readPath(doc,current);break;
++            case 3:
++                if(holder) parent->addChild(doc,std::move(holder),QString());
++                return;
++            default: throw BadInput{};
++            }
++        }
++    }
++    std::unique_ptr<QSvgDocument> document(QtSvg::Options options) {
++        if(u()!=0x55534736u) throw BadInput{};
++        const auto w=f(),h=f();
++        const auto x=d(),y=d(),vw=d(),vh=d();
++        const auto inv=transform();
++        if(w<1 || h<1 || vw<=0 || vh<=0) throw BadInput{};
++        auto doc=std::make_unique<QSvgDocument>(
++            options | QtSvg::DisableAnimations,QtSvg::AnimatorType::Automatic);
++        doc->setWidth(int(w),false);doc->setHeight(int(h),false);
++        doc->setViewBox(QRectF(x,y,vw,vh));
++        doc->setPreserveAspectRatio(false);
++        if(!inv.isIdentity())
++            doc->appendStyleProperty(std::make_unique<QSvgTransformStyle>(inv));
++        if(u()!=1) throw BadInput{};
++        group(doc.get(),doc.get(),0);
++        if(pos!=size) throw BadInput{};
++        return doc;
++    }
++private:
++    const uint32_t *data;
++    size_t size,pos=0;
++};
++}
++
++bool QtSvg::registerTdSvgApi(const TdSvgApi *api)
++{
++    if (!api || api->version != 1 || !api->parse || !api->freeParsed
++        || !api->emitWire || !api->words || !api->freeWire)
++        return false;
++    const TdSvgApi *expected = nullptr;
++    return registeredApi.compare_exchange_strong(expected, api)
++        || expected == api;
++}
++
++std::unique_ptr<QSvgDocument> qt_svg_load_tdsvg(const QByteArray &contents, QtSvg::Options options)
++{
++    const auto *api = registeredApi.load(std::memory_order_acquire);
++    if (!api)
++        return {};
++    using ParsedPtr = std::unique_ptr<void, decltype(api->freeParsed)>;
++    using WirePtr = std::unique_ptr<void, decltype(api->freeWire)>;
++    ParsedPtr parsed(api->parse(reinterpret_cast<const unsigned char *>(contents.constData()),
++        size_t(contents.size())), api->freeParsed);
++    if (!parsed)
++        return {};
++    WirePtr wire(api->emitWire(parsed.get()), api->freeWire);
++    if (!wire)
++        return {};
++    parsed.reset();
++    size_t n = 0;
++    const auto *words = api->words(wire.get(), &n);
++    try {
++        return Reader(words,n).document(options);
++    } catch (const BadInput &) {
++        return {};
++    }
++}
++QT_END_NAMESPACE
+diff --git a/src/svg/qtdsvgloader_p.h b/src/svg/qtdsvgloader_p.h
+new file mode 100644
+index 00000000..d2998382
+--- /dev/null
++++ b/src/svg/qtdsvgloader_p.h
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Experimental QtSvg loader: Rust parses, native QtSvg nodes draw.
++
++#ifndef QTDSVGLOADER_P_H
++#define QTDSVGLOADER_P_H
++
++//
++//  W A R N I N G
++//  -------------
++//
++// This file is not part of the Qt API.  It exists purely as an
++// implementation detail.  This header file may change from version to
++// version without notice, or even be removed.
++//
++// We mean it.
++//
++
++#include <QtSvg/private/qsvgdocument_p.h>
++#include <memory>
++
++QT_BEGIN_NAMESPACE
++Q_SVG_EXPORT std::unique_ptr<QSvgDocument> qt_svg_load_tdsvg(
++    const QByteArray &contents, QtSvg::Options options = {});
++QT_END_NAMESPACE
++
++#endif // QTDSVGLOADER_P_H
+diff --git a/src/svg/qtsvgglobal.h b/src/svg/qtsvgglobal.h
+index 37589717..691002e1 100644
+--- a/src/svg/qtsvgglobal.h
++++ b/src/svg/qtsvgglobal.h
+@@ -18,7 +18,7 @@ enum Option : quint32 {
+     NoOption           = 0x00,
+     Tiny12FeaturesOnly = 0x01,
+     AssumeTrustedSource = 0x02,
+-    // reserved for non-animation options: 0x04
++    UseTdSvg = 0x04, // Experimental, explicitly selected static SVG loader
+     // reserved for non-animation options: 0x08
+     DisableSMILAnimations = 0x10,
+     DisableCSSAnimations = 0x20,
+@@ -30,6 +30,18 @@ enum Option : quint32 {
+ Q_DECLARE_FLAGS(Options, Option)
+ Q_DECLARE_OPERATORS_FOR_FLAGS(Options)
+ 
++// Private integration contract for a process-lifetime Rust loader.
++// No Rust library is linked into Qt itself.
++struct TdSvgApi {
++    quint32 version;
++    void *(*parse)(const unsigned char *, size_t);
++    void (*freeParsed)(void *);
++    void *(*emitWire)(const void *);
++    const quint32 *(*words)(const void *, size_t *);
++    void (*freeWire)(void *);
++};
++Q_SVG_EXPORT bool registerTdSvgApi(const TdSvgApi *api);
++
+ }
+ 
+ QT_END_NAMESPACE

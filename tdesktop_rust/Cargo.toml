@@ -10,3 +10,4 @@ tlottie = { version = "1.0.6", path = "../tlottie", features = ["c-api"] }
 tmarkdown-c = { version = "0.1.0", path = "../tmarkdown/ffi" }
 tmath-c = { version = "0.1.0", path = "../tmath/ffi" }
 wallet-engine = { version = "0.0.7", path = "../wallet-engine" }
+tdsvg = { path = "../tdsvg" }
