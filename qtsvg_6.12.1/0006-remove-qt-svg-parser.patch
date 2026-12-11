@@ -1,0 +1,234 @@
+diff --git a/src/plugins/imageformats/svg/qsvgiohandler.cpp b/src/plugins/imageformats/svg/qsvgiohandler.cpp
+index c4054b72..07647c4f 100644
+--- a/src/plugins/imageformats/svg/qsvgiohandler.cpp
++++ b/src/plugins/imageformats/svg/qsvgiohandler.cpp
+@@ -29,7 +29,6 @@ public:
+ 
+     QSvgIOHandler   *q{nullptr};
+     QSvgRenderer     r;
+-    QXmlStreamReader xmlReader;
+     QSize            defaultSize;
+     QRect            clipRect;
+     QSize            scaledSize;
+@@ -66,8 +65,7 @@ bool QSvgIOHandlerPrivate::load(QIODevice *device)
+         res = r.load(device->readAll());
+ #endif
+     } else {
+-        xmlReader.setDevice(device);
+-        res = r.load(&xmlReader);
++        res = r.load(device->readAll());
+     }
+ 
+     if (res) {
+diff --git a/src/svg/CMakeLists.txt b/src/svg/CMakeLists.txt
+index 6d83c79d..81cc8e9f 100644
+--- a/src/svg/CMakeLists.txt
++++ b/src/svg/CMakeLists.txt
+@@ -18,7 +18,7 @@ qt_internal_add_module(Svg
+         qsvgfont.cpp qsvgfont_p.h
+         qsvggenerator.cpp qsvggenerator.h
+         qsvggraphics.cpp qsvggraphics_p.h
+-        qsvghandler.cpp qsvghandler_p.h
++        qsvghandler_p.h
+         qsvgnode.cpp qsvgnode_p.h
+         qsvgrenderer.cpp qsvgrenderer.h
+         qsvgstructure.cpp qsvgstructure_p.h
+@@ -58,9 +58,9 @@ qt_internal_add_module(Svg
+ 
+ qt_internal_extend_target(Svg CONDITION QT_FEATURE_cssparser
+     SOURCES
+-        css/qsvgcsshandler.cpp css/qsvgcsshandler_p.h
+-        css/qsvgstyleselector.cpp css/qsvgstyleselector_p.h
+-        css/qsvgcssproperties.cpp css/qsvgcssproperties_p.h
++        css/qsvgcsshandler_p.h
++        css/qsvgstyleselector_p.h
++        css/qsvgcssproperties_p.h
+         css/animation/qsvgcsseasing.cpp css/animation/qsvgcsseasing_p.h
+         css/util/qsvgcssvalues_p.h
+ )
+diff --git a/src/svg/qsvgdocument.cpp b/src/svg/qsvgdocument.cpp
+index 8066188c..96377dcc 100644
+--- a/src/svg/qsvgdocument.cpp
++++ b/src/svg/qsvgdocument.cpp
+@@ -5,7 +5,7 @@
+ #include "qtdsvgloader_p.h"
+ 
+ #include "qsvgdrawscope_p.h"
+-#include "qsvghandler_p.h"
++#include "qsvggraphics_p.h"
+ #include "qsvgfont_p.h"
+ 
+ #include "qpainter.h"
+@@ -23,25 +23,17 @@
+ QT_BEGIN_NAMESPACE
+ 
+ using namespace Qt::StringLiterals;
++Q_LOGGING_CATEGORY(lcSvgHandler, "qt.svg")
+ 
+ QSvgDocument::QSvgDocument(QtSvg::Options options, QtSvg::AnimatorType type)
+     : QSvgStructureNode(0)
+     , m_states(this)
+     , m_options(options)
+ {
++    Q_UNUSED(type);
+     m_states.trustedSource = m_options.testFlag(QtSvg::AssumeTrustedSource);
+     if (!m_states.trustedSource)
+         m_states.renderBudget = &m_renderBudget;
+-    bool animationEnabled = !m_options.testFlag(QtSvg::DisableAnimations);
+-    switch (type) {
+-        case QtSvg::AnimatorType::Automatic:
+-            if (animationEnabled)
+-                m_animator.reset(new QSvgAnimator);
+-            break;
+-        case QtSvg::AnimatorType::Controlled:
+-            if (animationEnabled)
+-                m_animator.reset(new QSvgAnimationController);
+-    }
+ }
+ 
+ QSvgDocument::~QSvgDocument()
+@@ -182,88 +174,70 @@ static QByteArray qt_inflateSvgzDataFrom(QIODevice *)
+ }
+ #endif
+ 
++static std::unique_ptr<QSvgDocument> qt_makePlaceholderDocument(QtSvg::Options options)
++{
++    auto doc = std::make_unique<QSvgDocument>(
++        options | QtSvg::DisableAnimations, QtSvg::AnimatorType::Automatic);
++    doc->setWidth(24, false);
++    doc->setHeight(24, false);
++    doc->setViewBox(QRectF(0, 0, 24, 24));
++    doc->setPreserveAspectRatio(false);
++    auto node = std::make_unique<QSvgRect>(doc.get(), QRectF(0, 0, 24, 24), 0, 0);
++    auto fill = std::make_unique<QSvgFillStyle>();
++    fill->setBrush(QBrush(Qt::magenta));
++    node->appendStyleProperty(std::move(fill));
++    doc->addChild(doc.get(), std::move(node), QString());
++    return doc;
++}
++
+ std::unique_ptr<QSvgDocument> QSvgDocument::load(const QString &fileName, QtSvg::Options options,
+                                          QtSvg::AnimatorType type)
+ {
+-    std::unique_ptr<QSvgDocument> doc;
++    Q_UNUSED(type);
+     QFile file(fileName);
+     if (!file.open(QFile::ReadOnly)) {
+         qCWarning(lcSvgHandler, "Cannot open file '%s', because: %s",
+                   qPrintable(fileName), qPrintable(file.errorString()));
+-        return doc;
+-    }
+-
+-    if (options.testFlag(QtSvg::UseTdSvg)) {
+-        if (auto tdsvgDoc = qt_svg_load_tdsvg(file.read(8 * 1024 * 1024 + 1), options))
+-            return tdsvgDoc;
+-        file.seek(0);
++        return {};
+     }
+-
++    QByteArray contents = file.readAll();
+     if (fileName.endsWith(QLatin1String(".svgz"), Qt::CaseInsensitive)
+-            || fileName.endsWith(QLatin1String(".svg.gz"), Qt::CaseInsensitive)) {
+-        return load(qt_inflateSvgzDataFrom(&file));
+-    }
+-
+-    QSvgHandler handler(&file, options, type);
+-    if (handler.ok()) {
+-        doc = handler.takeDocument();
+-        if (doc->m_animator)
+-            doc->m_animator->setAnimationDuration(handler.animationDuration());
+-    } else {
+-        qCWarning(lcSvgHandler, "Cannot read file '%s', because: %s (line %d)",
+-                 qPrintable(fileName), qPrintable(handler.errorString()), handler.lineNumber());
++            || fileName.endsWith(QLatin1String(".svg.gz"), Qt::CaseInsensitive)
++            || contents.startsWith("\x1f\x8b")) {
++        QBuffer buffer;
++        buffer.setData(contents);
++        contents = qt_inflateSvgzDataFrom(&buffer);
+     }
+-    return doc;
++    if (contents.isNull())
++        return qt_makePlaceholderDocument(options);
++    if (auto doc = qt_svg_load_tdsvg(contents, options))
++        return doc;
++    return qt_makePlaceholderDocument(options);
+ }
+ 
+ std::unique_ptr<QSvgDocument> QSvgDocument::load(const QByteArray &contents, QtSvg::Options options,
+                                          QtSvg::AnimatorType type)
+ {
+-    std::unique_ptr<QSvgDocument> doc;
+-    if (options.testFlag(QtSvg::UseTdSvg)) {
+-        if (auto tdsvgDoc = qt_svg_load_tdsvg(contents, options))
+-            return tdsvgDoc;
+-    }
+-    QByteArray svg;
+-    // Check for gzip magic number and inflate if appropriate
++    Q_UNUSED(type);
++    QByteArray svg = contents;
+     if (contents.startsWith("\x1f\x8b")) {
+         QBuffer buffer;
+         buffer.setData(contents);
+         svg = qt_inflateSvgzDataFrom(&buffer);
+-    } else {
+-        svg = contents;
+     }
+     if (svg.isNull())
++        return qt_makePlaceholderDocument(options);
++    if (auto doc = qt_svg_load_tdsvg(svg, options))
+         return doc;
+-
+-    QBuffer buffer;
+-    buffer.setData(svg);
+-    buffer.open(QIODevice::ReadOnly);
+-    QSvgHandler handler(&buffer, options, type);
+-
+-    if (handler.ok()) {
+-        doc = handler.takeDocument();
+-        if (doc->m_animator)
+-            doc->m_animator->setAnimationDuration(handler.animationDuration());
+-    }
+-    return doc;
++    return qt_makePlaceholderDocument(options);
+ }
+ 
+ std::unique_ptr<QSvgDocument> QSvgDocument::load(QXmlStreamReader *contents, QtSvg::Options options,
+                                          QtSvg::AnimatorType type)
+ {
+-    // Explicit Rust mode never falls back to the C++ XML parser.
+-    if (options.testFlag(QtSvg::UseTdSvg))
+-        return {};
+-    QSvgHandler handler(contents, options, type);
+-
+-    std::unique_ptr<QSvgDocument> doc;
+-    if (handler.ok()) {
+-        doc = handler.takeDocument();
+-        if (doc->m_animator)
+-            doc->m_animator->setAnimationDuration(handler.animationDuration());
+-    }
+-    return doc;
++    Q_UNUSED(contents);
++    Q_UNUSED(type);
++    return {};
+ }
+ 
+ void QSvgDocument::draw(QPainter *p, const QRectF &bounds)
+diff --git a/src/svg/qsvgdocument_p.h b/src/svg/qsvgdocument_p.h
+index d5af9747..be3ade38 100644
+--- a/src/svg/qsvgdocument_p.h
++++ b/src/svg/qsvgdocument_p.h
+@@ -194,12 +194,12 @@ inline bool QSvgDocument::preserveAspectRatio() const
+ 
+ inline qint64 QSvgDocument::currentElapsed() const
+ {
+-    return m_animator->currentElapsed();
++    return m_animator ? m_animator->currentElapsed() : 0;
+ }
+ 
+ inline int QSvgDocument::animationDuration() const
+ {
+-    return m_animator->animationDuration();
++    return m_animator ? m_animator->animationDuration() : 0;
+ }
+ 
+ QT_END_NAMESPACE
