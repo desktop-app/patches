@@ -1,0 +1,141 @@
+diff --git a/src/svg/qtdsvgloader.cpp b/src/svg/qtdsvgloader.cpp
+index a5fb1928..5c03ccc5 100644
+--- a/src/svg/qtdsvgloader.cpp
++++ b/src/svg/qtdsvgloader.cpp
+@@ -4,6 +4,7 @@
+ #include <QtSvg/private/qsvggraphics_p.h>
+ #include <QtSvg/private/qsvgstructure_p.h>
+ #include <QtSvg/private/qsvgstyle_p.h>
++#include <QtSvg/private/qsvgpaintserver_p.h>
+ #include <QtGui/QBrush>
+ #include <QtGui/QPainterPath>
+ #include <QtGui/private/qguisvg_p.h>
+@@ -103,10 +104,48 @@ public:
+         if (v > 0xffffffu) throw BadInput{};
+         return QColor::fromRgb(v | 0xff000000u);
+     }
+-    QBrush brush() {
++    struct PaintResult {
++        QBrush brush;
++        QSvgPaintServerSharedPtr server;
++    };
++    PaintResult brush(QSvgDocument *doc, int depth) {
+         const auto tag=u();
+-        if (tag==0) return Qt::NoBrush;
+-        if (tag==1) return QBrush(color());
++        if (tag==0) return {Qt::NoBrush, nullptr};
++        if (tag==1) return {QBrush(color()), nullptr};
++        if (tag==4) {
++            const auto x=d(), y=d(), w=d(), h=d();
++            if (w<=0 || h<=0) throw BadInput{};
++            const auto objectUnits=u();
++            const auto contentObject=u();
++            if (objectUnits>1 || contentObject>1) throw BadInput{};
++            const auto hasView=u();
++            if (hasView>1) throw BadInput{};
++            QRectF viewBox;
++            if (hasView) {
++                const auto vx=d(), vy=d(), vw=d(), vh=d();
++                if (vw<=0 || vh<=0) throw BadInput{};
++                viewBox=QRectF(vx,vy,vw,vh);
++            }
++            const auto ts=transform64();
++            const auto n=count(8u*1024u*1024u);
++            Reader tile(data+pos, size_t(n));
++            pos+=size_t(n);
++            const auto units=objectUnits
++                ? QtSvg::UnitTypes::objectBoundingBox
++                : QtSvg::UnitTypes::userSpaceOnUse;
++            auto pattern=std::make_unique<QSvgPattern>(doc,
++                QSvgRectF(QRectF(x,y,w,h), units, units, units, units),
++                viewBox,
++                contentObject
++                    ? QtSvg::UnitTypes::objectBoundingBox
++                    : QtSvg::UnitTypes::userSpaceOnUse,
++                ts);
++            auto *raw=pattern.get();
++            doc->addChild(doc, std::move(pattern), QString());
++            tile.contents(doc, raw, depth);
++            if (tile.pos!=tile.size) throw BadInput{};
++            return {QBrush(), std::make_shared<QSvgPatternPaint>(raw)};
++        }
+         if (tag!=2 && tag!=3) throw BadInput{};
+         std::unique_ptr<QGradient> gradient;
+         if (tag==2) {
+@@ -145,7 +184,7 @@ public:
+         gradient->setStops(stops);
+         auto b=QBrush(*gradient);
+         b.setTransform(ts);
+-        return b;
++        return {b, nullptr};
+     }
+ 
+     // Read a typed numeric path, preserving SVG arc parameters. The Qt helper
+@@ -268,14 +307,14 @@ public:
+         return std::make_unique<QSvgPath>(parent,path);
+     }
+ 
+-    void readPath(QSvgDocument *doc, QSvgStructureNode *parent) {
+-        const auto fill=brush();
++    void readPath(QSvgDocument *doc, QSvgStructureNode *parent, int depth) {
++        const auto fillResult=brush(doc,depth);
+         const auto fillOpacity=unit();
+         const auto rule=u();
+         if (rule>1) throw BadInput{};
+-        const auto stroke=brush();
++        const auto strokeResult=brush(doc,depth);
+         std::unique_ptr<QSvgStrokeStyle> ss;
+-        if (stroke.style()!=Qt::NoBrush) {
++        if (strokeResult.server || strokeResult.brush.style()!=Qt::NoBrush) {
+             const auto opacity=unit();
+             const auto width=d();
+             const auto miter=f(), offset=f();
+@@ -291,7 +330,10 @@ public:
+                 dashes.push_back(value);
+             }
+             ss=std::make_unique<QSvgStrokeStyle>();
+-            ss->setStroke(stroke);
++            if (strokeResult.server)
++                ss->setPaintServer(strokeResult.server);
++            else
++                ss->setStroke(strokeResult.brush);
+             ss->setOpacity(opacity);
+             ss->setWidth(width);
+             ss->setMiterLimit(miter);
+@@ -305,10 +347,13 @@ public:
+             }
+         }
+         auto node=geometry(parent);
+-        if (fill.style()!=Qt::SolidPattern || fill.color()!=Qt::black
++        if (fillResult.server || fillResult.brush.style()!=Qt::SolidPattern || fillResult.brush.color()!=Qt::black
+             || fillOpacity!=1.f || rule!=0) {
+             auto fs=std::make_unique<QSvgFillStyle>();
+-            fs->setBrush(fill);
++            if (fillResult.server)
++                fs->setPaintServer(fillResult.server);
++            else
++                fs->setBrush(fillResult.brush);
+             fs->setFillOpacity(fillOpacity);
+             fs->setFillRule(rule?Qt::OddEvenFill:Qt::WindingFill);
+             node->appendStyleProperty(std::move(fs));
+@@ -331,13 +376,15 @@ public:
+                 holder->appendStyleProperty(std::make_unique<QSvgOpacityStyle>(opacity));
+             current=holder.get();
+         }
++        contents(doc,current,depth);
++        if(holder) parent->addChild(doc,std::move(holder),QString());
++    }
++    void contents(QSvgDocument *doc, QSvgStructureNode *parent, int depth) {
+         for (;;) {
+             switch(u()) {
+-            case 1: group(doc,current,depth+1);break;
+-            case 2: readPath(doc,current);break;
+-            case 3:
+-                if(holder) parent->addChild(doc,std::move(holder),QString());
+-                return;
++            case 1: group(doc,parent,depth+1);break;
++            case 2: readPath(doc,parent,depth);break;
++            case 3: return;
+             default: throw BadInput{};
+             }
+         }
