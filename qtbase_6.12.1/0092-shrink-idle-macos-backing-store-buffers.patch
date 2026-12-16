@@ -1,0 +1,257 @@
+diff --git a/src/plugins/platforms/cocoa/qcocoabackingstore.h b/src/plugins/platforms/cocoa/qcocoabackingstore.h
+index 59ad797..be4aa23 100644
+--- a/src/plugins/platforms/cocoa/qcocoabackingstore.h
++++ b/src/plugins/platforms/cocoa/qcocoabackingstore.h
+@@ -9,6 +9,7 @@
+ 
+ #include <private/qcore_mac_p.h>
+ 
++#include <QtCore/qbasictimer.h>
+ #include <QScopedPointer>
+ #include "qiosurfacegraphicsbuffer.h"
+ 
+@@ -60,6 +61,9 @@ public:
+ private:
+     void observeBackingPropertiesChanges();
+     bool eventFilter(QObject *watched, QEvent *event) override;
++    void timerEvent(QTimerEvent *event) override;
++    void scheduleBufferTrim();
++    void trimBuffers();
+ 
+     QSize m_requestedSize;
+     QRegion m_staticContents;
+@@ -103,6 +107,9 @@ private:
+ 
+     std::list<std::unique_ptr<GraphicsBuffer>> m_buffers;
+     mutable GraphicsBuffer *m_rhiCompositedBuffer = nullptr;
++    QBasicTimer m_bufferTrimTimer;
++    int m_trimRetryCount = 0;
++    bool m_needsFullRepaint = false;
+ 
+     void flushSubWindow(QWindow *window);
+     std::unordered_map<QWindow*, std::unique_ptr<QCALayerBackingStore>> m_subWindowBackingstores;
+diff --git a/src/plugins/platforms/cocoa/qcocoabackingstore.mm b/src/plugins/platforms/cocoa/qcocoabackingstore.mm
+index fbcbff5..cf7f4bf 100644
+--- a/src/plugins/platforms/cocoa/qcocoabackingstore.mm
++++ b/src/plugins/platforms/cocoa/qcocoabackingstore.mm
+@@ -9,6 +9,7 @@
+ #include "qcocoawindow.h"
+ #include "qcocoahelpers.h"
+ 
++#include <QtCore/qcoreevent.h>
+ #include <QtCore/qmath.h>
+ #include <QtCore/private/qcore_mac_p.h>
+ #include <QtGui/qpainter.h>
+@@ -53,6 +54,7 @@
+ 
+ QCALayerBackingStore::~QCALayerBackingStore()
+ {
++    m_bufferTrimTimer.stop();
+ }
+ 
+ void QCALayerBackingStore::observeBackingPropertiesChanges()
+@@ -71,15 +73,139 @@
+ 
+     if (event->type() == QEvent::PlatformSurface) {
+         auto *surfaceEvent = static_cast<QPlatformSurfaceEvent*>(event);
+-        if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated)
++        if (surfaceEvent->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
+             observeBackingPropertiesChanges();
+-        else
++        } else {
+             m_backingPropertiesObserver = QMacNotificationObserver();
++            m_bufferTrimTimer.stop();
++        }
++    } else if (event->type() == QEvent::Expose) {
++        if (window()->isExposed()) {
++            if (m_buffers.size() <= 1)
++                m_bufferTrimTimer.stop();
++            if (m_needsFullRepaint) {
++                m_needsFullRepaint = false;
++                window()->requestUpdate();
++            }
++        } else {
++            scheduleBufferTrim();
++        }
++    } else if (event->type() == QEvent::Hide) {
++        scheduleBufferTrim();
+     }
+ 
+     return false;
+ }
+ 
++void QCALayerBackingStore::timerEvent(QTimerEvent *event)
++{
++    if (event->timerId() == m_bufferTrimTimer.timerId()) {
++        m_bufferTrimTimer.stop();
++        trimBuffers();
++        return;
++    }
++
++    QObject::timerEvent(event);
++}
++
++void QCALayerBackingStore::scheduleBufferTrim()
++{
++    if (!window() || window()->format().swapBehavior() == QSurfaceFormat::SingleBuffer)
++        return;
++
++    const bool hasExcessBuffers = m_buffers.size() > 1;
++    const bool canPurgeUnexposed = !window()->isExposed() && m_buffers.front() != nullptr;
++    if (!hasExcessBuffers && !canPurgeUnexposed) {
++        m_bufferTrimTimer.stop();
++        return;
++    }
++
++    static constexpr int kIdleBufferTrimDelayMs = 2000;
++    m_trimRetryCount = 0;
++    m_bufferTrimTimer.start(kIdleBufferTrimDelayMs, Qt::CoarseTimer, this);
++}
++
++void QCALayerBackingStore::trimBuffers()
++{
++    if (!window() || window()->format().swapBehavior() == QSurfaceFormat::SingleBuffer)
++        return;
++
++    static constexpr int kIdleBufferTrimDelayMs = 2000;
++    static constexpr int kMaxTrimRetries = 3;
++
++    if (m_rhiCompositedBuffer || (m_buffers.back() && m_buffers.back()->isLocked())) {
++        if (m_trimRetryCount < kMaxTrimRetries) {
++            ++m_trimRetryCount;
++            m_bufferTrimTimer.start(kIdleBufferTrimDelayMs, Qt::CoarseTimer, this);
++        }
++        return;
++    }
++
++    QMacAutoReleasePool pool;
++
++    auto canRelease = [](const std::unique_ptr<GraphicsBuffer> &buffer) {
++        return !buffer || (!buffer->isInUse() && !buffer->isLocked());
++    };
++
++    const bool exposed = window()->isExposed();
++    if (!exposed) {
++        bool releasedAllocatedBuffer = false;
++        for (auto it = m_buffers.begin(); it != m_buffers.end(); ) {
++            if (canRelease(*it)) {
++                if (*it)
++                    releasedAllocatedBuffer = true;
++                it = m_buffers.erase(it);
++            } else {
++                ++it;
++            }
++        }
++        if (m_buffers.empty()) {
++            m_buffers.resize(1);
++            if (releasedAllocatedBuffer)
++                m_needsFullRepaint = true;
++        }
++        if (releasedAllocatedBuffer) {
++            qCDebug(lcQpaBackingStore) << "Trimmed unexposed backingstore buffers for"
++                << window() << "to" << (m_buffers.front() ? m_buffers.size() : size_t(0));
++        }
++    } else if (m_buffers.size() > 1) {
++        // Preserve the up-to-date buffer so subsequent partial repaints remain intact.
++        const bool frontClean = m_buffers.front() && !m_buffers.front()->isDirty();
++        const bool backClean = m_buffers.back() && !m_buffers.back()->isDirty();
++        auto beginIt = m_buffers.begin();
++        auto endIt = m_buffers.end();
++        if (frontClean) {
++            ++beginIt;
++        } else if (backClean) {
++            --endIt;
++        } else {
++            ++beginIt;
++            --endIt;
++        }
++
++        const size_t beforeCount = m_buffers.size();
++        for (auto it = beginIt; it != endIt; ) {
++            if (canRelease(*it))
++                it = m_buffers.erase(it);
++            else
++                ++it;
++        }
++        if (m_buffers.size() != beforeCount) {
++            qCDebug(lcQpaBackingStore) << "Trimmed idle backingstore buffers for"
++                << window() << "from" << beforeCount << "to" << m_buffers.size();
++        }
++    }
++
++    const bool stillNeedsTrim = (!exposed && m_buffers.front() != nullptr)
++        || (m_buffers.size() > 1);
++    if (stillNeedsTrim && m_trimRetryCount < kMaxTrimRetries) {
++        ++m_trimRetryCount;
++        m_bufferTrimTimer.start(kIdleBufferTrimDelayMs, Qt::CoarseTimer, this);
++    } else {
++        m_trimRetryCount = 0;
++    }
++}
++
+ void QCALayerBackingStore::resize(const QSize &size, const QRegion &staticContents)
+ {
+     qCDebug(lcQpaBackingStore) << "Resize requested to" << size
+@@ -95,6 +221,8 @@
+ 
+     QMacAutoReleasePool pool;
+ 
++    m_bufferTrimTimer.stop();
++
+     qCInfo(lcQpaBackingStore) << "Beginning paint of" << region << "into backingstore of" << m_requestedSize;
+ 
+     if (m_requestedSize.isEmpty()) {
+@@ -123,6 +251,8 @@
+ 
+     // We assume the client is going to paint the entire region
+     updateDirtyStates(region);
++    if (!m_buffers.back()->isDirty())
++        m_needsFullRepaint = false;
+ }
+ 
+ void QCALayerBackingStore::ensureBackBuffer()
+@@ -274,6 +404,8 @@
+     qCInfo(lcQpaBackingStore) << "Paint ended. Back buffer valid region is now" << m_buffers.back()->validRegion();
+     m_buffers.back()->unlock();
+ 
++    scheduleBufferTrim();
++
+     // Since we can have multiple begin/endPaint rounds before a flush
+     // we defer finalizing the back buffer until its content is needed.
+ }
+@@ -288,6 +420,8 @@
+     const QPoint scrollDelta(dx, dy);
+     qCInfo(lcQpaBackingStore) << "Scrolling" << region << "by" << scrollDelta;
+ 
++    m_bufferTrimTimer.stop();
++
+     ensureBackBuffer();
+     recreateBackBufferIfNeeded();
+ 
+@@ -332,6 +466,8 @@
+ 
+     qCInfo(lcQpaBackingStore) << "Scroll ended. Back buffer valid region is now" << m_buffers.back()->validRegion();
+ 
++    scheduleBufferTrim();
++
+     return true;
+ }
+ 
+@@ -410,6 +546,8 @@
+             IOSurfaceDecrementUseCount(m_buffers.back()->surface());
+         }
+     }
++
++    scheduleBufferTrim();
+ }
+ 
+ void QCALayerBackingStore::flushSubWindow(QWindow *subWindow)
+@@ -533,6 +671,8 @@
+         metalLayer.presentsWithTransaction = presentsWithTransaction;
+ #endif
+ 
++    scheduleBufferTrim();
++
+     return result;
+ }
+ 
