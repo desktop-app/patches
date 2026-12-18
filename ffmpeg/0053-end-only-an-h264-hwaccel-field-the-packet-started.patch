@@ -1,0 +1,23 @@
+Subject: End only an H.264 hwaccel field that the packet started
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 06:09:53 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/622fa044e328bc977cb812229671fca08b0f5292
+Backport to release/8.1, which does not have it as of fc652537fd; the
+change is the same. ff_h264_field_end() also ran for a packet with no
+slice of the field, and ended a hwaccel frame that was never started for
+it.
+
+diff --git a/libavcodec/h264_picture.c b/libavcodec/h264_picture.c
+index 3eeca52381..8af0969fe2 100644
+--- a/libavcodec/h264_picture.c
++++ b/libavcodec/h264_picture.c
+@@ -205,7 +205,7 @@ int ff_h264_field_end(H264Context *h, H264SliceContext *sl, int in_setup)
+         h->poc.prev_frame_num        = h->poc.frame_num;
+     }
+ 
+-    if (avctx->hwaccel) {
++    if (avctx->hwaccel && h->current_slice) {
+         err = FF_HW_SIMPLE_CALL(avctx, end_frame);
+         if (err < 0)
+             av_log(avctx, AV_LOG_ERROR,
