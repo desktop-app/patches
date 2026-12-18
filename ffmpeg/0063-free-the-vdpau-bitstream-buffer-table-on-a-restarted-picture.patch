@@ -1,0 +1,22 @@
+Subject: Free the VDPAU bitstream buffer table of a restarted picture
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 06:15:12 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/978041fc6748f1084ec785ee138c18c256316768
+Backport to release/8.1, which does not have it as of fc652537fd; the
+change is the same. A picture that an error left open is started again
+by the next packet, which dropped the table without freeing it.
+
+diff --git a/libavcodec/vdpau.c b/libavcodec/vdpau.c
+index 2c13113551..5d140ba80b 100644
+--- a/libavcodec/vdpau.c
++++ b/libavcodec/vdpau.c
+@@ -319,7 +319,7 @@ int ff_vdpau_common_start_frame(struct vdpau_picture_context *pic_ctx,
+ {
+     pic_ctx->bitstream_buffers_allocated = 0;
+     pic_ctx->bitstream_buffers_used      = 0;
+-    pic_ctx->bitstream_buffers           = NULL;
++    av_freep(&pic_ctx->bitstream_buffers);
+     return 0;
+ }
+ 
