@@ -1,0 +1,23 @@
+Subject: Limit the AC-3 frame size to the input buffer
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 22:32:31 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/d76cd9002c695df72fb5e2b25c9378e2cdeee44c
+Backport to release/8.1, which does not have it as of fc652537fd; the
+change is the same. Only AC3_FRAME_BUFFER_SIZE bytes of a packet are
+copied into the decoder, but the frame was then parsed with the full
+packet size.
+
+diff --git a/libavcodec/ac3dec.c b/libavcodec/ac3dec.c
+index 2f0e7f5344..e17694d64d 100644
+--- a/libavcodec/ac3dec.c
++++ b/libavcodec/ac3dec.c
+@@ -1364,7 +1364,7 @@ static int ac3_decode_frame(AVCodecContext *avctx, AVFrame *frame,
+     if (i < 0 || i > 10)
+         return i;
+     buf += i;
+-    buf_size -= i;
++    buf_size = FFMIN(buf_size - i, AC3_FRAME_BUFFER_SIZE);
+ 
+     /* copy input buffer to decoder context to avoid reading past the end
+        of the buffer, which can be caused by a damaged input stream. */
