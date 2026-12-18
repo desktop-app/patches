@@ -1,0 +1,33 @@
+Subject: Do not output a dummy MPEG-1/2 picture when draining
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 06:31:11 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/5088b5f1b3fe7931634f2b353d679a73eb7fd69c
+Backport to release/8.1, which does not have it as of fc652537fd; the
+change is the same. The last picture returned at the end of the stream
+could be the dummy reference of the previous patch.
+
+diff --git a/libavcodec/mpeg12dec.c b/libavcodec/mpeg12dec.c
+index 8cf6d081d2..7a83655549 100644
+--- a/libavcodec/mpeg12dec.c
++++ b/libavcodec/mpeg12dec.c
+@@ -2577,13 +2577,14 @@ static int mpeg_decode_frame(AVCodecContext *avctx, AVFrame *picture,
+     if (buf_size == 0 || (buf_size == 4 && AV_RB32(buf) == SEQ_END_CODE)) {
+         /* special case for last picture */
+         if (s2->low_delay == 0 && s2->next_pic.ptr) {
+-            int ret = av_frame_ref(picture, s2->next_pic.ptr->f);
+-            if (ret < 0)
+-                return ret;
++            if (!s2->next_pic.ptr->dummy) {
++                int ret = av_frame_ref(picture, s2->next_pic.ptr->f);
++                if (ret < 0)
++                    return ret;
+ 
++                *got_output = 1;
++            }
+             ff_mpv_unref_picture(&s2->next_pic);
+-
+-            *got_output = 1;
+         }
+         return buf_size;
+     }
