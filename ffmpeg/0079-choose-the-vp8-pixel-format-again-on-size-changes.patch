@@ -1,0 +1,23 @@
+Subject: Choose the VP8 pixel format again on size changes
+From: marcos ashton <marcosashiglesias@gmail.com>
+Date: Fri, 13 Nov 2026 14:57:00 +0000
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/ffb58039bcc9837d666a9583d28f93aba1cb0e0f
+Backport to release/8.1, which does not have it as of aa9f7a5289; applies
+unchanged. The flush before the check frees macroblocks_base, so the check
+was never true and a hardware decoder kept its frames context, made for
+the old size, for the larger pictures that followed.
+
+diff --git a/libavcodec/vp8.c b/libavcodec/vp8.c
+index e6a29f8202..b15df9d3d5 100644
+--- a/libavcodec/vp8.c
++++ b/libavcodec/vp8.c
+@@ -206,7 +206,7 @@ int update_dimensions(VP8Context *s, int width, int height, int is_vp7)
+         if (ret < 0)
+             return ret;
+ 
+-        dim_reset = (s->macroblocks_base != NULL);
++        dim_reset = 1;
+     }
+ 
+     if ((s->pix_fmt == AV_PIX_FMT_NONE || dim_reset) &&
