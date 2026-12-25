@@ -1,0 +1,43 @@
+Fix data race in defaultPattern().
+
+The fallback image was filled on first use without a lock, so two
+threads rendering SVG files with a too large pattern at the same time
+could free the image while the other one was painting on it.
+
+Upstream: https://github.com/qt/qtsvg/commit/e3c1d7548f42bbca7dfc3ac9a26075615eaf5f91
+
+diff --git a/src/svg/qsvgstructure.cpp b/src/svg/qsvgstructure.cpp
+index 2d519c27..f7968b03 100644
+--- a/src/svg/qsvgstructure.cpp
++++ b/src/svg/qsvgstructure.cpp
+@@ -988,18 +988,19 @@ bool QSvgPattern::shouldDrawNode(QPainter *, QSvgExtraStates &) const
+     return false;
+ }
+ 
+-static QImage& defaultPattern()
++static const QImage &defaultPattern()
+ {
+-    static QImage checkerPattern;
+-
+-    if (checkerPattern.isNull()) {
+-        checkerPattern = QImage(QSize(8, 8), QImage::Format_ARGB32);
+-        QPainter p(&checkerPattern);
+-        p.fillRect(QRect(0, 0, 4, 4), QColorConstants::Svg::white);
+-        p.fillRect(QRect(4, 0, 4, 4), QColorConstants::Svg::black);
+-        p.fillRect(QRect(0, 4, 4, 4), QColorConstants::Svg::black);
+-        p.fillRect(QRect(4, 4, 4, 4), QColorConstants::Svg::white);
+-    }
++    static const QImage checkerPattern = [] {
++        QImage img(QSize(8, 8), QImage::Format_ARGB32);
++        {
++            QPainter p(&img);
++            p.fillRect(QRect(0, 0, 4, 4), QColorConstants::Svg::white);
++            p.fillRect(QRect(4, 0, 4, 4), QColorConstants::Svg::black);
++            p.fillRect(QRect(0, 4, 4, 4), QColorConstants::Svg::black);
++            p.fillRect(QRect(4, 4, 4, 4), QColorConstants::Svg::white);
++        }
++        return img;
++    }();
+ 
+     return checkerPattern;
+ }
