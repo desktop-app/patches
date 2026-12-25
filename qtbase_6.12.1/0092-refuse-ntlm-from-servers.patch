@@ -1,0 +1,38 @@
+Refuse NTLM and Negotiate authentication to web servers.
+
+Not an upstream backport. Patch 0034 leaves NTLM and Negotiate only for
+proxies that come from the system configuration. Refuse them for a 401 of
+a web server as well: we never need them there.
+
+If the server offers Basic or Digest as well, those are used, otherwise
+the request fails with AuthenticationRequiredError. Proxy authentication
+does not change.
+
+diff --git a/src/network/access/qhttpnetworkconnection.cpp b/src/network/access/qhttpnetworkconnection.cpp
+index aec64538d94..be3c3818516 100644
+--- a/src/network/access/qhttpnetworkconnection.cpp
++++ b/src/network/access/qhttpnetworkconnection.cpp
+@@ -455,8 +455,8 @@ bool QHttpNetworkConnectionPrivate::handleAuthenticateChallenge(QIODevice *socke
+     // come from the system configuration (see QNetworkProxy::isNtlmAuthenticationAllowed).
+     const bool allowUnsafeProxyAuth = isProxy && networkProxy.isNtlmAuthenticationAllowed();
+     const bool isSupported = std::any_of(authenticationMethods.begin(), authenticationMethods.end(),
+-                                         [isProxy, allowUnsafeProxyAuth](QByteArrayView method) {
+-        return (!isProxy || allowUnsafeProxyAuth || !qIsUnsafeProxyAuthenticationScheme(method))
++                                         [allowUnsafeProxyAuth](QByteArrayView method) {
++        return (allowUnsafeProxyAuth || !qIsUnsafeProxyAuthenticationScheme(method))
+             && QAuthenticatorPrivate::isMethodSupported(method);
+     });
+     if (isSupported) {
+diff --git a/src/network/kernel/qauthenticator.cpp b/src/network/kernel/qauthenticator.cpp
+index b290c6a4b4e..4c7460f96ca 100644
+--- a/src/network/kernel/qauthenticator.cpp
++++ b/src/network/kernel/qauthenticator.cpp
+@@ -583,7 +583,7 @@ void QAuthenticatorPrivate::parseHttpResponse(const QHttpHeaders &headers,
+     bool skippedUnsafeProxyAuthenticationScheme = false;
+     const QByteArrayList values = headers.values(search); // pinned for headerVal
+     for (const auto &current : values) {
+-        if (isProxy && !allowUnsafeProxyMethods && qIsUnsafeProxyAuthenticationScheme(current)) {
++        if (!allowUnsafeProxyMethods && qIsUnsafeProxyAuthenticationScheme(current)) {
+             skippedUnsafeProxyAuthenticationScheme = true;
+             continue;
+         }
