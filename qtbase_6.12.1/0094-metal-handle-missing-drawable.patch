@@ -1,0 +1,61 @@
+Do not crash when Metal gives no drawable for the window.
+
+If nextDrawable returned nil, beginPass() returned without a current
+render target and the next setViewport() dereferenced null, for example
+in the backing store compositor. Skip the frame instead.
+
+Upstream: https://github.com/qt/qtbase/commit/b59c82471996b052f78bcf908e5597ae93f000fb
+
+diff --git a/src/gui/rhi/qrhimetal.mm b/src/gui/rhi/qrhimetal.mm
+index 7612f27cce3..6836eacbb94 100644
+--- a/src/gui/rhi/qrhimetal.mm
++++ b/src/gui/rhi/qrhimetal.mm
+@@ -2154,6 +2154,10 @@ static void endTempComputeEncoding(QRhiMetal *rhiD, QMetalCommandBuffer *cbD,
+         computeEncoder = nil;
+     }
+ 
++    // No drawable, see beginPass()
++    if (!cbD->d->currentPassRpDesc)
++        return;
++
+     QMetalRenderTargetData *rtD = currentRenderTargetData(cbD);
+     Q_ASSERT(rtD);
+ 
+@@ -3499,15 +3503,18 @@ static void endTempComputeEncoding(QRhiMetal *rhiD, QMetalCommandBuffer *cbD,
+                 }
+                 if (!swapChainD->d->curDrawable) {
+                     qWarning("No drawable");
+-                    return;
+-                }
+-                id<MTLTexture> scTex = swapChainD->d->curDrawable.texture;
+-                if (color0.needsDrawableForTex) {
+-                    color0.tex = scTex;
+-                    color0.needsDrawableForTex = false;
++                    // The pass is still begun, the commands recorded in it go
++                    // to a nil encoder and are dropped.
++                    cbD->d->currentPassRpDesc = nil;
+                 } else {
+-                    color0.resolveTex = scTex;
+-                    color0.needsDrawableForResolveTex = false;
++                    id<MTLTexture> scTex = swapChainD->d->curDrawable.texture;
++                    if (color0.needsDrawableForTex) {
++                        color0.tex = scTex;
++                        color0.needsDrawableForTex = false;
++                    } else {
++                        color0.resolveTex = scTex;
++                        color0.needsDrawableForResolveTex = false;
++                    }
+                 }
+             }
+         }
+@@ -3629,7 +3636,9 @@ static void endTempComputeEncoding(QRhiMetal *rhiD, QMetalCommandBuffer *cbD,
+         }
+     }
+ 
+-    cbD->d->currentRenderPassEncoder = [cbD->d->cb renderCommandEncoderWithDescriptor: cbD->d->currentPassRpDesc];
++    cbD->d->currentRenderPassEncoder = cbD->d->currentPassRpDesc
++            ? [cbD->d->cb renderCommandEncoderWithDescriptor: cbD->d->currentPassRpDesc]
++            : nil;
+ 
+     cbD->resetPerPassState();
+ 
