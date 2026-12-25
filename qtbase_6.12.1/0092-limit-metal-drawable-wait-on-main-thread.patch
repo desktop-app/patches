@@ -1,0 +1,58 @@
+Shorten the wait for a Metal drawable on the main thread.
+
+This workaround originated in Telegram Desktop.
+
+When a window is covered by another window, -[CAMetalLayer nextDrawable]
+can block for up to a second. On the main thread this freezes the app
+and delays bringing the window to the front.
+
+Where available, use the private drawableTimeoutSeconds property to
+limit the initial wait on the main thread to two frames at 60 Hz.
+In testing, Core Animation supplied an additional drawable when this
+timeout expired. If it returns nil instead, retry with the original
+timeout.
+
+diff --git a/src/gui/platform/darwin/qmetallayer.mm b/src/gui/platform/darwin/qmetallayer.mm
+index 705fee2f..e7c85112 100644
+--- a/src/gui/platform/darwin/qmetallayer.mm
++++ b/src/gui/platform/darwin/qmetallayer.mm
+@@ -15,6 +15,13 @@ QT_END_NAMESPACE
+ 
+ QT_USE_NAMESPACE
+ 
++#if !defined(QT_APPLE_NO_PRIVATE_APIS)
++@interface CAMetalLayer (QtDrawableTimeout)
++// Private, available since macOS 10.14.1.
++@property double drawableTimeoutSeconds;
++@end
++#endif
++
+ @implementation QMetalLayer
+ {
+     std::unique_ptr<QReadWriteLock> m_displayLock;
+@@ -71,6 +78,25 @@ QT_USE_NAMESPACE
+         self.mainThreadPresentation = nil;
+     }
+ 
++#if !defined(QT_APPLE_NO_PRIVATE_APIS)
++    // A covered window can block nextDrawable for up to a second,
++    // preventing the main thread from bringing it to the front.
++    if (NSThread.isMainThread
++        && [self respondsToSelector:@selector(drawableTimeoutSeconds)]
++        && [self respondsToSelector:@selector(setDrawableTimeoutSeconds:)]) {
++        constexpr auto twoFramesAt60Hz = 2.0 / 60.0;
++        const auto previousTimeout = self.drawableTimeoutSeconds;
++        self.drawableTimeoutSeconds = twoFramesAt60Hz;
++        id<CAMetalDrawable> drawable = [super nextDrawable];
++        self.drawableTimeoutSeconds = previousTimeout;
++        if (drawable)
++            return drawable;
++
++        // QRhiMetal cannot begin a render pass without a drawable.
++        // Retry with the original timeout.
++    }
++#endif
++
+     return [super nextDrawable];
+ }
+ 
