@@ -1,0 +1,103 @@
+Keep the window size with custom margins when the DPI changes on Windows.
+
+QWindowsWindow::handleDpiScaledSize() scaled the stored custom margins on
+every WM_GETDPISCALEDSIZE. In per-monitor DPI awareness V2 Windows sends it
+without a following WM_DPICHANGED when a window on a secondary monitor is
+minimized, so the margins stayed scaled and the next setCustomMargins()
+call resized the window by the difference. Don't change any state there,
+scale the margins in handleDpiChanged() and remember the DPI they were set
+for, because a native event filter can already set them for the new DPI.
+
+The proposed size also counted the custom margins twice, fullFrameMargins()
+already has them, so a window with negative custom margins got shorter
+when moved between monitors with different scale factors.
+
+GetDpiForWindow() is resolved at runtime, it is missing before
+Windows 10 1607. The DPI of the window's screen is used there instead.
+
+diff --git a/src/plugins/platforms/windows/qwindowswindow.cpp b/src/plugins/platforms/windows/qwindowswindow.cpp
+index a5313e2..dc359b0 100644
+--- a/src/plugins/platforms/windows/qwindowswindow.cpp
++++ b/src/plugins/platforms/windows/qwindowswindow.cpp
+@@ -2159,10 +2159,10 @@ void QWindowsWindow::handleCompositionSettingsChanged()
+         applyBlurBehindWindow(handle());
+ }
+ 
+-qreal QWindowsWindow::dpiRelativeScale(const UINT dpi) const
++qreal QWindowsWindow::dpiRelativeScale(UINT dpi, UINT fromDpi) const
+ {
+     return QHighDpiScaling::roundScaleFactor(qreal(dpi) / QWindowsScreen::baseDpi) /
+-           QHighDpiScaling::roundScaleFactor(qreal(savedDpi()) / QWindowsScreen::baseDpi);
++           QHighDpiScaling::roundScaleFactor(qreal(fromDpi ? fromDpi : savedDpi()) / QWindowsScreen::baseDpi);
+ }
+ 
+ void QWindowsWindow::handleDpiScaledSize(WPARAM wParam, LPARAM lParam, LRESULT *result)
+@@ -2171,20 +2171,12 @@ void QWindowsWindow::handleDpiScaledSize(WPARAM wParam, LPARAM lParam, LRESULT *
+     // DPI change. To accomplish this, scale QPlatformWindow's native size
+     // by the change of DPI (e.g. 120 -> 144 = 1.2), also taking any scale
+     // factor rounding into account. The win32 window size includes the margins;
+-    // add the margins for the new DPI to the window size.
++    // add the margins for the new DPI to the window size. fullFrameMargins()
++    // already accounts for the custom margins. Do not change any state here,
++    // the size query can occur without a subsequent WM_DPICHANGED.
+     const UINT dpi = UINT(wParam);
+     const qreal scale = dpiRelativeScale(dpi);
+-    const QMargins margins = fullFrameMargins();
+-    if (!(m_data.flags & Qt::FramelessWindowHint)) {
+-        // We need to update the custom margins to match the current DPI, because
+-        // we don't want our users manually hook into this message just to set a
+-        // new margin, but here we can't call setCustomMargins() directly, that
+-        // function will change the window geometry which conflicts with what we
+-        // are currently doing.
+-        m_data.customMargins *= scale;
+-    }
+-
+-    const QSize windowSize = (geometry().size() * scale).grownBy((margins * scale) + customMargins());
++    const QSize windowSize = (geometry().size() * scale).grownBy(fullFrameMargins() * scale);
+     SIZE *size = reinterpret_cast<SIZE *>(lParam);
+     size->cx = windowSize.width();
+     size->cy = windowSize.height();
+@@ -2195,6 +2187,10 @@ void QWindowsWindow::handleDpiChanged(HWND hwnd, WPARAM wParam, LPARAM lParam)
+ {
+     const UINT dpi = HIWORD(wParam);
+     const qreal scale = dpiRelativeScale(dpi);
++    if (!(m_data.flags & Qt::FramelessWindowHint)) {
++        m_data.customMargins *= dpiRelativeScale(dpi, m_customMarginsDpi);
++        m_customMarginsDpi = dpi;
++    }
+     setSavedDpi(dpi);
+ 
+     QWindowsThemeCache::clearThemeCache(hwnd);
+@@ -4038,6 +4034,15 @@ void QWindowsWindow::setCustomMargins(const QMargins &newCustomMargins)
+         qCWarning(lcQpaWindow) << "You should not set custom margins for a frameless window.";
+         return;
+     }
++    // A native event filter can set the margins for the new DPI before
++    // handleDpiChanged() runs, so remember the DPI they were set for.
++    // GetDpiForWindow() is missing before Windows 10 1607.
++    static const auto getDpiForWindow = reinterpret_cast<UINT (WINAPI *)(HWND)>(
++            ::GetProcAddress(::GetModuleHandle(L"user32.dll"), "GetDpiForWindow"));
++    const auto screen = QWindowsContext::instance()->screenManager().screenForHwnd(handle());
++    m_customMarginsDpi = getDpiForWindow
++            ? getDpiForWindow(handle())
++            : UINT(screen ? qRound(screen->logicalDpi().first) : savedDpi());
+     if (newCustomMargins != m_data.customMargins) {
+         const QMargins oldCustomMargins = m_data.customMargins;
+         m_data.customMargins = newCustomMargins;
+diff --git a/src/plugins/platforms/windows/qwindowswindow.h b/src/plugins/platforms/windows/qwindowswindow.h
+index a39124b..48204da 100644
+--- a/src/plugins/platforms/windows/qwindowswindow.h
++++ b/src/plugins/platforms/windows/qwindowswindow.h
+@@ -362,5 +362,5 @@ public:
+     void setSavedDpi(int dpi) { m_savedDpi = dpi; }
+     int savedDpi() const { return m_savedDpi; }
+-    qreal dpiRelativeScale(const UINT dpi) const;
++    qreal dpiRelativeScale(UINT dpi, UINT fromDpi = 0) const;
+ 
+     bool isClientAreaExpanded() const { return m_data.flags.testFlag(Qt::ExpandedClientAreaHint); }
+@@ -406,4 +406,5 @@ private:
+     void *m_surface = nullptr;
+     int m_savedDpi = 96;
++    UINT m_customMarginsDpi = 0;
+ 
+     static bool m_screenForGLInitialized;
