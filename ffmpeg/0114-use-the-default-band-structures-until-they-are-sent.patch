@@ -1,0 +1,22 @@
+Subject: Use the default band structures until they are sent
+From: Sumit Kumar <sumitkanpur2005@gmail.com>
+Date: Wed, 30 Dec 2026 10:14:57 +0530
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/768f33d54f42bec85662d743700d535c5f74a96f
+Backport to release/9.1.
+
+diff --git a/libavcodec/eac3dec.c b/libavcodec/eac3dec.c
+index c5095b1917..5274ef0622 100644
+--- a/libavcodec/eac3dec.c
++++ b/libavcodec/eac3dec.c
+@@ -510,5 +510,10 @@ static int ff_eac3_parse_header(AC3DecodeContext *s, const AC3HeaderInfo *hdr)
+     }
+     s->first_cpl_leak = 1;
+ 
++    memcpy(s->cpl_band_struct, ff_eac3_default_cpl_band_struct,
++           sizeof(s->cpl_band_struct));
++    memcpy(s->spx_band_struct, ff_eac3_default_spx_band_struct,
++           sizeof(s->spx_band_struct));
++
+     return 0;
+ }
