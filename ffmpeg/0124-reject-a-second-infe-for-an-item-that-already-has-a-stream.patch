@@ -1,0 +1,20 @@
+Subject: Reject a second infe for an item that already has a stream
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Thu, 10 Dec 2026 07:41:03 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/34a4c2873c9659f5848dbaaf2ab53eae7c1abca2
+Backport to release/9.1.
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index a040da9e53..ba2f391a91 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -9756,7 +9756,7 @@ static int mov_read_infe(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+         av_bprint_finalize(&item_name, NULL);
+         return AVERROR(ENOMEM);
+     }
+-    if (i == c->nb_heif_item) {
++    if (i == c->nb_heif_item || item->st) {
+         av_bprint_finalize(&item_name, NULL);
+         return AVERROR_INVALIDDATA;
+     }
