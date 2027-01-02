@@ -1,0 +1,220 @@
+Subject: Reset slice_table and ER boundary on failed MBs
+From: Dale Curtis <dalecurtis@chromium.org>
+Date: Tue, 8 Dec 2026 20:00:07 +0000
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/bd3471a1905e1616e30a3224c824c7c29139c427
+Backport to release/9.1.
+
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index 983871a891..9d999cc0a0 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -2686,6 +2686,25 @@ static void er_add_slice(H264SliceContext *sl,
+     }
+ }
+ 
++/* End before the released MB when this slice decoded any MBs so a later slice
++ * starting there cannot clear ER_MB_ERROR; on a first-MB failure there is no
++ * prior prefix, so still report that MB to preserve ER's error state. */
++static void er_add_slice_error(H264SliceContext *sl)
++{
++    int end_x = sl->mb_x - (sl->mb_x != sl->resync_mb_x ||
++                            sl->mb_y != sl->resync_mb_y);
++    er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y,
++                 end_x, sl->mb_y, ER_MB_ERROR);
++}
++
++static void reset_mb_slice_table(const H264Context *h, const H264SliceContext *sl)
++{
++    const int mb_xy = sl->mb_x + sl->mb_y * h->mb_stride;
++    h->slice_table[mb_xy] = 0xFFFF;
++    if (FRAME_MBAFF(h))
++        h->slice_table[mb_xy + h->mb_stride] = 0xFFFF;
++}
++
+ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+ {
+     H264SliceContext *sl = arg;
+@@ -2694,6 +2713,7 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+     int orig_deblock = sl->deblocking_filter;
+     int ret;
+ 
++    sl->overread_final_mb = 0;
+     sl->linesize   = h->cur_pic_ptr->f->linesize[0];
+     sl->uvlinesize = h->cur_pic_ptr->f->linesize[1];
+ 
+@@ -2771,6 +2791,8 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+ 
+             if ((h->workaround_bugs & FF_BUG_TRUNCATED) &&
+                 sl->cabac.bytestream > sl->cabac.bytestream_end + 2) {
++                if (ret < 0)
++                    reset_mb_slice_table(h, sl);
+                 er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y, sl->mb_x - 1,
+                              sl->mb_y, ER_MB_END);
+                 if (sl->mb_x >= lf_x_start)
+@@ -2784,8 +2806,8 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+                        "error while decoding MB %d %d, bytestream %td\n",
+                        sl->mb_x, sl->mb_y,
+                        sl->cabac.bytestream_end - sl->cabac.bytestream);
+-                er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y, sl->mb_x,
+-                             sl->mb_y, ER_MB_ERROR);
++                reset_mb_slice_table(h, sl);
++                er_add_slice_error(sl);
+                 return AVERROR_INVALIDDATA;
+             }
+ 
+@@ -2849,11 +2871,24 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+             if (ret < 0) {
+                 av_log(h->avctx, AV_LOG_ERROR,
+                        "error while decoding MB %d %d\n", sl->mb_x, sl->mb_y);
+-                er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y, sl->mb_x,
+-                             sl->mb_y, ER_MB_ERROR);
++                reset_mb_slice_table(h, sl);
++                er_add_slice_error(sl);
+                 return ret;
+             }
+ 
++            if (get_bits_left(&sl->gb) < 0 && sl->mb_skip_run <= 0) {
++                ff_tlog(h->avctx, "slice end %d %d\n",
++                        get_bits_count(&sl->gb), sl->gb.size_in_bits);
++                reset_mb_slice_table(h, sl);
++                er_add_slice_error(sl);
++                if (sl->mb_x > lf_x_start)
++                    loop_filter(h, sl, lf_x_start, sl->mb_x);
++                sl->deblocking_filter = orig_deblock;
++                sl->overread_final_mb = sl->mb_x == h->mb_width - 1 &&
++                                        sl->mb_y + 1 + FIELD_OR_MBAFF_PICTURE(h) >= h->mb_height;
++                return AVERROR_INVALIDDATA;
++            }
++
+             if (++sl->mb_x >= h->mb_width) {
+                 loop_filter(h, sl, lf_x_start, sl->mb_x);
+                 sl->mb_x = lf_x_start = 0;
+@@ -2883,23 +2918,16 @@ static int decode_slice(struct AVCodecContext *avctx, void *arg)
+                 }
+             }
+ 
+-            if (get_bits_left(&sl->gb) <= 0 && sl->mb_skip_run <= 0) {
++            if (get_bits_left(&sl->gb) == 0 && sl->mb_skip_run <= 0) {
+                 ff_tlog(h->avctx, "slice end %d %d\n",
+                         get_bits_count(&sl->gb), sl->gb.size_in_bits);
+ 
+-                if (get_bits_left(&sl->gb) == 0) {
+-                    er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y,
+-                                 sl->mb_x - 1, sl->mb_y, ER_MB_END);
+-                    if (sl->mb_x > lf_x_start)
+-                        loop_filter(h, sl, lf_x_start, sl->mb_x);
+-
+-                    goto finish;
+-                } else {
+-                    er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y, sl->mb_x,
+-                                 sl->mb_y, ER_MB_ERROR);
++                er_add_slice(sl, sl->resync_mb_x, sl->resync_mb_y,
++                             sl->mb_x - 1, sl->mb_y, ER_MB_END);
++                if (sl->mb_x > lf_x_start)
++                    loop_filter(h, sl, lf_x_start, sl->mb_x);
+ 
+-                    return AVERROR_INVALIDDATA;
+-                }
++                goto finish;
+             }
+         }
+     }
+@@ -2941,8 +2969,6 @@ int ff_h264_execute_decode_slices(H264Context *h)
+ 
+         ret = decode_slice(avctx, &h->slice_ctx[0]);
+         h->mb_y = FFMAX(h->mb_y, h->slice_ctx[0].mb_y);
+-        if (ret < 0)
+-            goto finish;
+     } else {
+         av_assert0(context_count > 0);
+         for (i = 0; i < context_count; i++) {
+@@ -2990,6 +3016,9 @@ int ff_h264_execute_decode_slices(H264Context *h)
+         }
+     }
+ 
++    if (h->slice_ctx[context_count - 1].overread_final_mb)
++        h->mb_y = h->mb_height;
++
+ finish:
+     h->nb_slice_ctx_queued = 0;
+     return ret;
+diff --git a/libavcodec/h264dec.h b/libavcodec/h264dec.h
+index 276ea1c4a0..81fbf61762 100644
+--- a/libavcodec/h264dec.h
++++ b/libavcodec/h264dec.h
+@@ -239,6 +239,7 @@ typedef struct H264SliceContext {
+ 
+     int mb_x, mb_y;
+     int mb_xy;
++    int overread_final_mb; ///< field complete for chunk output, not for filtering
+     int resync_mb_x;
+     int resync_mb_y;
+     unsigned int first_mb_addr;
+diff --git a/tests/fate/h264.mak b/tests/fate/h264.mak
+index 1ee70f216d..b61f92fa62 100644
+--- a/tests/fate/h264.mak
++++ b/tests/fate/h264.mak
+@@ -258,6 +258,17 @@ FATE_H264_FFPROBE-$(call PARSERDEMDEC, H264, H264, H264) += fate-h264-timecode-p
+ FATE_H264_FFPROBE-$(call PARSERDEMDEC, H264, H264, H264) += fate-h264-skip-pred \
+                                                             fate-h264-skip-pred-fields
+ 
++FATE_H264-$(call FRAMECRC, H264, H264, H264_PARSER NOISE_BSF ERROR_RESILIENCE) += \
++    fate-h264-slice-error-recovery-cabac \
++    fate-h264-slice-error-recovery-cavlc
++FATE_H264-$(call FRAMECRC, H264, H264, H264_PARSER CONCAT_PROTOCOL SUBFILE_PROTOCOL) += fate-h264-cavlc-chunks-overread
++fate-h264-slice-error-recovery-cabac:             CMD = threads=1 framecrc -bsf:v noise=amount=2800 -i $(TARGET_SAMPLES)/h264-conformance/CABACI3_Sony_B.jsv -frames:v 5
++fate-h264-slice-error-recovery-cavlc:             CMD = threads=1 framecrc -bsf:v noise=amount=1300 -i $(TARGET_SAMPLES)/h264-conformance/SVA_Base_B.264 -frames:v 5
++
++# Omit the last byte of the first picture, then resume at the second picture.
++fate-h264-cavlc-chunks-overread: INPUT = $(TARGET_SAMPLES)/h264-conformance/SVA_Base_B.264
++fate-h264-cavlc-chunks-overread: CMD = framecrc -ec 0 -flags2 +chunks -i "concat:subfile,,end,1951,,:$(INPUT)|subfile,,start,1952,,:$(INPUT)" -frames:v 2
++
+ FATE_SAMPLES_AVCONV += $(FATE_H264-yes)
+ FATE_SAMPLES_FFPROBE += $(FATE_H264_FFPROBE-yes)
+ fate-h264: $(FATE_H264-yes) $(FATE_H264_FFPROBE-yes)
+diff --git a/tests/ref/fate/h264-cavlc-chunks-overread b/tests/ref/fate/h264-cavlc-chunks-overread
+new file mode 100644
+index 0000000000..89cce12482
+--- /dev/null
++++ b/tests/ref/fate/h264-cavlc-chunks-overread
+@@ -0,0 +1,7 @@
++#tb 0: 1/25
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 176x144
++#sar 0: 0/1
++0,          0,          0,        1,    38016, 0x3aae1307
++0,          1,          1,        1,    38016, 0x0b670c58
+diff --git a/tests/ref/fate/h264-slice-error-recovery-cabac b/tests/ref/fate/h264-slice-error-recovery-cabac
+new file mode 100644
+index 0000000000..5ca0632370
+--- /dev/null
++++ b/tests/ref/fate/h264-slice-error-recovery-cabac
+@@ -0,0 +1,10 @@
++#tb 0: 1/25
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 176x144
++#sar 0: 0/1
++0,          0,          0,        1,    38016, 0x321a96bc
++0,          1,          1,        1,    38016, 0x3d319d6e
++0,          2,          2,        1,    38016, 0x392a6abf
++0,          3,          3,        1,    38016, 0x441b2ee4
++0,          4,          4,        1,    38016, 0xdddf1cc4
+diff --git a/tests/ref/fate/h264-slice-error-recovery-cavlc b/tests/ref/fate/h264-slice-error-recovery-cavlc
+new file mode 100644
+index 0000000000..d53fd234ee
+--- /dev/null
++++ b/tests/ref/fate/h264-slice-error-recovery-cavlc
+@@ -0,0 +1,10 @@
++#tb 0: 1/25
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 176x144
++#sar 0: 0/1
++0,          0,          0,        1,    38016, 0x1c131302
++0,          1,          1,        1,    38016, 0x2ac7108d
++0,          2,          2,        1,    38016, 0x89480609
++0,          3,          3,        1,    38016, 0xdfe5fcf2
++0,          4,          4,        1,    38016, 0x986f2b7e
