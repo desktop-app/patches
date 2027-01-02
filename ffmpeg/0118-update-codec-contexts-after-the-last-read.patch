@@ -1,0 +1,26 @@
+Subject: Update codec contexts after the last read
+From: Rainbaby <r@bgr.jp>
+Date: Tue, 1 Dec 2026 02:38:56 +0900
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/a50110f517519269ba9fc433021ee7d75f238e96
+Backport to release/9.1.
+
+diff --git a/libavformat/demux.c b/libavformat/demux.c
+index d87b6c5885..ffd783b045 100644
+--- a/libavformat/demux.c
++++ b/libavformat/demux.c
+@@ -2984,6 +2984,14 @@ int avformat_find_stream_info(AVFormatContext *ic, AVDictionary **options)
+     }
+ 
+     if (eof_reached) {
++        /* The last read may have changed streams without returning a
++         * packet for them. */
++        err = update_stream_avctx(ic);
++        if (err < 0) {
++            ret = err;
++            goto find_stream_info_err;
++        }
++
+         for (unsigned stream_index = 0; stream_index < ic->nb_streams; stream_index++) {
+             AVStream *const st = ic->streams[stream_index];
+             AVCodecContext *const avctx = ffstream(st)->avctx;
