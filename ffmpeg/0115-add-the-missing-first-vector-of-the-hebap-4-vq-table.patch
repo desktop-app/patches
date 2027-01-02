@@ -1,0 +1,51 @@
+Subject: Add the missing first vector of the hebap 4 VQ table
+From: Lukasz Michalski <lukasz.michalski@onet.pl>
+Date: Wed, 23 Dec 2026 12:29:39 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/a838fb300cea0cccba3acf7fe557bd6780aeb1fe
+Backport to release/9.1. Update the reference files for tests present on the release branch.
+
+diff --git a/libavcodec/eac3_data.c b/libavcodec/eac3_data.c
+index d556d35b82..bcc88b95f4 100644
+--- a/libavcodec/eac3_data.c
++++ b/libavcodec/eac3_data.c
+@@ -112,6 +112,7 @@ static const int16_t vq_hebap3[16][6] = {
+ { -22003,   -6476,    7974,     648,    2054,    -331},
+ };
+ static const int16_t vq_hebap4[32][6] = {
++{  22787,    5568,   -5658,    -156,    -506,     -33},
+ {   6636,   -4593,   14173,  -17297,  -16523,     864},
+ {   3658,   22540,     104,   -1763,     -84,       6},
+ {  21580,  -17815,   -7282,   -1575,   -2078,    -320},
+diff --git a/tests/fate/ac3.mak b/tests/fate/ac3.mak
+index 605a411799..a1b174fa51 100644
+--- a/tests/fate/ac3.mak
++++ b/tests/fate/ac3.mak
+@@ -45,11 +45,11 @@ fate-ac3-fixed-5.1-downmix-stereo: REF = $(SAMPLES)/ac3/monsters_inc_5.1_448_sma
+ 
+ FATE_EAC3 += fate-eac3-1
+ fate-eac3-1: CMD = pcm -i $(TARGET_SAMPLES)/eac3/csi_miami_5.1_256_spx_small.eac3
+-fate-eac3-1: REF = $(SAMPLES)/eac3/csi_miami_5.1_256_spx_small_v2.pcm
++fate-eac3-1: REF = $(SAMPLES)/eac3/csi_miami_5.1_256_spx_small_v3.pcm
+ 
+ FATE_EAC3 += fate-eac3-2
+ fate-eac3-2: CMD = pcm -i $(TARGET_SAMPLES)/eac3/csi_miami_stereo_128_spx_small.eac3
+-fate-eac3-2: REF = $(SAMPLES)/eac3/csi_miami_stereo_128_spx_small_v2.pcm
++fate-eac3-2: REF = $(SAMPLES)/eac3/csi_miami_stereo_128_spx_small_v3.pcm
+ 
+ FATE_EAC3 += fate-eac3-3
+ fate-eac3-3: CMD = pcm -i $(TARGET_SAMPLES)/eac3/matrix2_commentary1_stereo_192_small.eac3
+@@ -65,11 +65,11 @@ fate-eac3-5: REF = $(SAMPLES)/eac3/the_great_wall_7.1.pcm
+ 
+ FATE_EAC3_FIXED += fate-eac3-fixed-1
+ fate-eac3-fixed-1: CMD = pcm -c:a ac3_fixed -i $(TARGET_SAMPLES)/eac3/csi_miami_5.1_256_spx_small.eac3
+-fate-eac3-fixed-1: REF = $(SAMPLES)/eac3/csi_miami_5.1_256_spx_small_v2.pcm
++fate-eac3-fixed-1: REF = $(SAMPLES)/eac3/csi_miami_5.1_256_spx_small_v3.pcm
+ 
+ FATE_EAC3_FIXED += fate-eac3-fixed-2
+ fate-eac3-fixed-2: CMD = pcm -c:a ac3_fixed -i $(TARGET_SAMPLES)/eac3/csi_miami_stereo_128_spx_small.eac3
+-fate-eac3-fixed-2: REF = $(SAMPLES)/eac3/csi_miami_stereo_128_spx_small_v2.pcm
++fate-eac3-fixed-2: REF = $(SAMPLES)/eac3/csi_miami_stereo_128_spx_small_v3.pcm
+ 
+ FATE_EAC3_FIXED += fate-eac3-fixed-3
+ fate-eac3-fixed-3: CMD = pcm -c:a ac3_fixed -i $(TARGET_SAMPLES)/eac3/matrix2_commentary1_stereo_192_small.eac3
