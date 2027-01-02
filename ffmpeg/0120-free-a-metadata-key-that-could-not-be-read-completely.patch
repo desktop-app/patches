@@ -1,0 +1,23 @@
+Subject: Free a metadata key that could not be read completely
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Thu, 10 Dec 2026 07:32:59 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/3d2d0fa82cd51b7b78e0ecb62124f0f8cf5f6246
+Backport to release/9.1.
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 0e843329c6..7b3f4115bc 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -5851,8 +5851,10 @@ static int mov_read_keys(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+         if (!c->meta_keys[i])
+             return AVERROR(ENOMEM);
+         int ret = ffio_read_size(pb, c->meta_keys[i], key_size);
+-        if (ret < 0)
++        if (ret < 0) {
++            av_freep(&c->meta_keys[i]);
+             return ret;
++        }
+         c->meta_keys[i][key_size] = 0;
+     }
+ 
