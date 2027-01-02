@@ -1,0 +1,27 @@
+Subject: Read the iacb descriptors with ff_get_extradata()
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Thu, 10 Dec 2026 07:36:12 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/c3fb0a1192c6e14e7d7562f4534cfccd7128714b
+Backport to release/9.1.
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index aacc2db58b..ca5f96a917 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -958,14 +958,10 @@ static int mov_read_iacb(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+         return AVERROR(ENOMEM);
+     iamf = &sc->iamf->iamf;
+ 
+-    ret = ff_alloc_extradata(st->codecpar, descriptors_size);
++    ret = ff_get_extradata(c->fc, st->codecpar, pb, descriptors_size);
+     if (ret < 0)
+         return ret;
+ 
+-    ret = avio_read(pb, st->codecpar->extradata, descriptors_size);
+-    if (ret != descriptors_size)
+-        return ret < 0 ? ret : AVERROR_INVALIDDATA;
+-
+     ffio_init_read_context(&b, st->codecpar->extradata, descriptors_size);
+     descriptor_pb = &b.pub;
+ 
