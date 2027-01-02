@@ -1,0 +1,20 @@
+Subject: Fill frame num gap dummies after recovery too
+From: Kacper Michajłow <kasper93@gmail.com>
+Date: Sun, 1 Nov 2026 12:05:48 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/936ca934d51fe3402852e1d3f000a375d2e85402
+Backport to release/9.1. Preserve the release branch hardware reference and field progress handling.
+
+diff --git a/libavcodec/h264_slice.c b/libavcodec/h264_slice.c
+index 74e8ee43a0..5d20f2c9a9 100644
+--- a/libavcodec/h264_slice.c
++++ b/libavcodec/h264_slice.c
+@@ -1614,7 +1614,7 @@ static int h264_field_start(H264Context *h, const H264SliceContext *sl,
+                 ff_thread_report_progress(&h->short_ref[0]->tf, INT_MAX, 0);
+                 if (h->short_ref[0]->field_picture)
+                     ff_thread_report_progress(&h->short_ref[0]->tf, INT_MAX, 1);
+-            } else if (!h->frame_recovered) {
++            } else {
+                 if (!h->avctx->hwaccel && !ff_decode_skip_all_pixels(h->avctx))
+                     color_frame(h->short_ref[0]->f, c);
+                 h->short_ref[0]->gray = 1;
