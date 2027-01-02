@@ -1,0 +1,20 @@
+Subject: Only take a position of 0 as a reset without a seek callback
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Thu, 10 Dec 2026 07:49:16 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/6c86fd46b5661e1f6ff5e4f146dc4c0d01b9c8f7
+Backport to release/9.1.
+
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index ca5f96a917..a040da9e53 100644
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -13018,7 +13018,7 @@ static int mov_read_packet(AVFormatContext *s, AVPacket *pkt)
+     int i;
+     mov->fc = s;
+  retry:
+-    if (s->pb->pos == 0) {
++    if (s->pb->pos == 0 && !s->pb->seek) {
+ 
+         // Discard current fragment index
+         if (mov->frag_index.allocated_size > 0) {
