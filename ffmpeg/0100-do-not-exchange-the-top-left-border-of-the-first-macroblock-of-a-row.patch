@@ -1,0 +1,34 @@
+Subject: Do not exchange the top left border of the first macroblock of a row
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 09:08:02 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/d32236d585d98f94322db4ad9352c7d8e926df89
+Backport to release/9.1.
+
+diff --git a/libavcodec/vp8.c b/libavcodec/vp8.c
+index c88d3c2a4b..02788c2e7e 100644
+--- a/libavcodec/vp8.c
++++ b/libavcodec/vp8.c
+@@ -1595,7 +1595,8 @@ void xchg_mb_border(uint8_t *top_border, uint8_t *src_y, uint8_t *src_cb,
+             AV_COPY64(b, a);                                                  \
+     } while (0)
+ 
+-    XCHG(top_border_m1 + 8, src_y - 8, xchg);
++    if (mb_x)
++        XCHG(top_border_m1 + 8, src_y - 8, xchg);
+     XCHG(top_border, src_y, xchg);
+     XCHG(top_border + 8, src_y + 8, 1);
+     if (mb_x < mb_width - 1)
+@@ -1604,8 +1605,10 @@ void xchg_mb_border(uint8_t *top_border, uint8_t *src_y, uint8_t *src_cb,
+     // only copy chroma for normal loop filter
+     // or to initialize the top row to 127
+     if (!simple || !mb_y) {
+-        XCHG(top_border_m1 + 16, src_cb - 8, xchg);
+-        XCHG(top_border_m1 + 24, src_cr - 8, xchg);
++        if (mb_x) {
++            XCHG(top_border_m1 + 16, src_cb - 8, xchg);
++            XCHG(top_border_m1 + 24, src_cr - 8, xchg);
++        }
+         XCHG(top_border + 16, src_cb, 1);
+         XCHG(top_border + 24, src_cr, 1);
+     }
