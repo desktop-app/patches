@@ -1,0 +1,518 @@
+Subject: Use unaligned reads and writes in C and x86 scalar paths
+From: Don <zjy3293994697@gmail.com>
+Date: Sat, 26 Dec 2026 20:14:42 +0800
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/75bdae9fcfc17775c7421b023c5461e9935c555c
+Backport to release/9.1.
+
+diff --git a/libswscale/rgb2rgb_template.c b/libswscale/rgb2rgb_template.c
+index 81515904f3..e076740b27 100644
+--- a/libswscale/rgb2rgb_template.c
++++ b/libswscale/rgb2rgb_template.c
+@@ -27,6 +27,7 @@
+ #include <stddef.h>
+ 
+ #include "libavutil/attributes.h"
++#include "libavutil/intreadwrite.h"
+ 
+ static inline void rgb24tobgr32_c(const uint8_t *src, uint8_t *dst,
+                                   int src_size)
+@@ -84,101 +85,105 @@ static inline void rgb32tobgr24_c(const uint8_t *src, uint8_t *dst,
+  */
+ static inline void rgb15to16_c(const uint8_t *src, uint8_t *dst, int src_size)
+ {
+-    register uint8_t *d         = dst;
+-    register const uint8_t *s   = src;
+-    register const uint8_t *end = s + src_size;
+-    const uint8_t *mm_end       = end - 3;
++    uint8_t *d            = dst;
++    const uint8_t *s      = src;
++    const uint8_t *end    = s + src_size;
++    const uint8_t *mm_end = end - 3;
+ 
+     while (s < mm_end) {
+-        register unsigned x = *((const uint32_t *)s);
+-        *((uint32_t *)d)    = (x & 0x7FFF7FFF) + (x & 0x7FE07FE0);
++        uint32_t x = AV_RN32(s);
++        AV_WN32(d, (x & 0x7FFF7FFF) + (x & 0x7FE07FE0));
+         d += 4;
+         s += 4;
+     }
+     if (s < end) {
+-        register unsigned short x = *((const uint16_t *)s);
+-        *((uint16_t *)d)          = (x & 0x7FFF) + (x & 0x7FE0);
++        uint16_t x = AV_RN16(s);
++        AV_WN16(d, (x & 0x7FFF) + (x & 0x7FE0));
+     }
+ }
+ 
+ static inline void rgb16to15_c(const uint8_t *src, uint8_t *dst, int src_size)
+ {
+-    register uint8_t *d         = dst;
+-    register const uint8_t *s   = src;
+-    register const uint8_t *end = s + src_size;
+-    const uint8_t *mm_end       = end - 3;
++    uint8_t *d            = dst;
++    const uint8_t *s      = src;
++    const uint8_t *end    = s + src_size;
++    const uint8_t *mm_end = end - 3;
+ 
+     while (s < mm_end) {
+-        register uint32_t x  = *((const uint32_t *)s);
+-        *((uint32_t *)d)     = ((x >> 1) & 0x7FE07FE0) | (x & 0x001F001F);
+-        s                   += 4;
+-        d                   += 4;
++        uint32_t x = AV_RN32(s);
++        AV_WN32(d, ((x >> 1) & 0x7FE07FE0) | (x & 0x001F001F));
++        s += 4;
++        d += 4;
+     }
+     if (s < end) {
+-        register uint16_t x = *((const uint16_t *)s);
+-        *((uint16_t *)d)    = ((x >> 1) & 0x7FE0) | (x & 0x001F);
++        uint16_t x = AV_RN16(s);
++        AV_WN16(d, ((x >> 1) & 0x7FE0) | (x & 0x001F));
+     }
+ }
+ 
+ static inline void rgb32to16_c(const uint8_t *src, uint8_t *dst, int src_size)
+ {
+-    uint16_t *d        = (uint16_t *)dst;
++    uint8_t *d         = dst;
+     const uint8_t *s   = src;
+     const uint8_t *end = s + src_size;
+ 
+     while (s < end) {
+-        register int rgb  = *(const uint32_t *)s;
+-        s                += 4;
+-        *d++              = ((rgb & 0xFF)     >> 3) +
+-                            ((rgb & 0xFC00)   >> 5) +
+-                            ((rgb & 0xF80000) >> 8);
++        uint32_t rgb = AV_RN32(s);
++        s           += 4;
++        AV_WN16(d, ((rgb & 0xFF)     >> 3) +
++                   ((rgb & 0xFC00)   >> 5) +
++                   ((rgb & 0xF80000) >> 8));
++        d           += 2;
+     }
+ }
+ 
+ static inline void rgb32tobgr16_c(const uint8_t *src, uint8_t *dst,
+                                   int src_size)
+ {
+-    uint16_t *d        = (uint16_t *)dst;
++    uint8_t *d         = dst;
+     const uint8_t *s   = src;
+     const uint8_t *end = s + src_size;
+ 
+     while (s < end) {
+-        register int rgb  = *(const uint32_t *)s;
+-        s                += 4;
+-        *d++              = ((rgb & 0xF8)     << 8) +
+-                            ((rgb & 0xFC00)   >> 5) +
+-                            ((rgb & 0xF80000) >> 19);
++        uint32_t rgb = AV_RN32(s);
++        s           += 4;
++        AV_WN16(d, ((rgb & 0xF8)     << 8) +
++                   ((rgb & 0xFC00)   >> 5) +
++                   ((rgb & 0xF80000) >> 19));
++        d           += 2;
+     }
+ }
+ 
+ static inline void rgb32to15_c(const uint8_t *src, uint8_t *dst, int src_size)
+ {
+-    uint16_t *d        = (uint16_t *)dst;
++    uint8_t *d         = dst;
+     const uint8_t *s   = src;
+     const uint8_t *end = s + src_size;
+ 
+     while (s < end) {
+-        register int rgb  = *(const uint32_t *)s;
+-        s                += 4;
+-        *d++              = ((rgb & 0xFF)     >> 3) +
+-                            ((rgb & 0xF800)   >> 6) +
+-                            ((rgb & 0xF80000) >> 9);
++        uint32_t rgb = AV_RN32(s);
++        s           += 4;
++        AV_WN16(d, ((rgb & 0xFF)     >> 3) +
++                   ((rgb & 0xF800)   >> 6) +
++                   ((rgb & 0xF80000) >> 9));
++        d           += 2;
+     }
+ }
+ 
+ static inline void rgb32tobgr15_c(const uint8_t *src, uint8_t *dst,
+                                   int src_size)
+ {
+-    uint16_t *d        = (uint16_t *)dst;
++    uint8_t *d         = dst;
+     const uint8_t *s   = src;
+     const uint8_t *end = s + src_size;
+ 
+     while (s < end) {
+-        register int rgb  = *(const uint32_t *)s;
+-        s                += 4;
+-        *d++              = ((rgb & 0xF8)     <<  7) +
+-                            ((rgb & 0xF800)   >>  6) +
+-                            ((rgb & 0xF80000) >> 19);
++        uint32_t rgb = AV_RN32(s);
++        s           += 4;
++        AV_WN16(d, ((rgb & 0xF8)     <<  7) +
++                   ((rgb & 0xF800)   >>  6) +
++                   ((rgb & 0xF80000) >> 19));
++        d           += 2;
+     }
+ }
+ 
+@@ -322,9 +327,9 @@ static inline void shuffle_bytes_2103_c(const uint8_t *src, uint8_t *dst,
+     uint8_t *d       = dst - idx;
+ 
+     for (; idx < 15; idx += 4) {
+-        register unsigned v   = *(const uint32_t *)&s[idx], g = v & 0xff00ff00;
+-        v                    &= 0xff00ff;
+-        *(uint32_t *)&d[idx]  = (v >> 16) + g + (v << 16);
++        uint32_t v = AV_RN32(&s[idx]), g = v & 0xff00ff00;
++        v         &= 0xff00ff;
++        AV_WN32(&d[idx], (v >> 16) + g + (v << 16));
+     }
+ }
+ 
+@@ -336,9 +341,9 @@ static inline void shuffle_bytes_0321_c(const uint8_t *src, uint8_t *dst,
+     uint8_t *d       = dst - idx;
+ 
+     for (; idx < 15; idx += 4) {
+-        register unsigned v   = *(const uint32_t *)&s[idx], g = v & 0x00ff00ff;
+-        v                    &= 0xff00ff00;
+-        *(uint32_t *)&d[idx]  = (v >> 16) + g + (v << 16);
++        uint32_t v = AV_RN32(&s[idx]), g = v & 0x00ff00ff;
++        v         &= 0xff00ff00;
++        AV_WN32(&d[idx], (v >> 16) + g + (v << 16));
+     }
+ }
+ 
+diff --git a/libswscale/tests/colorspace.c b/libswscale/tests/colorspace.c
+index 1db8d037ba..744e1b06f0 100644
+--- a/libswscale/tests/colorspace.c
++++ b/libswscale/tests/colorspace.c
+@@ -32,7 +32,7 @@
+ #define srcByte 0x55
+ #define dstByte 0xBB
+ 
+-#define FUNC(s, d, n) { s, d, #n, n }
++#define FUNC(s, d, sa, da, n) { s, d, sa, da, #n, n }
+ 
+ int main(int argc, char **argv)
+ {
+@@ -55,46 +55,48 @@ int main(int argc, char **argv)
+         struct func_info_s {
+             int src_bpp;
+             int dst_bpp;
++            int src_step;
++            int dst_step;
+             const char *name;
+             void (*func)(const uint8_t *src, uint8_t *dst, int src_size);
+         } func_info[] = {
+-            FUNC(2, 2, rgb12to15),
+-            FUNC(2, 2, rgb15to16),
+-            FUNC(2, 3, rgb15to24),
+-            FUNC(2, 4, rgb15to32),
+-            FUNC(2, 3, rgb16to24),
+-            FUNC(2, 4, rgb16to32),
+-            FUNC(3, 2, rgb24to15),
+-            FUNC(3, 2, rgb24to16),
+-            FUNC(3, 4, rgb24to32),
+-            FUNC(4, 2, rgb32to15),
+-            FUNC(4, 2, rgb32to16),
+-            FUNC(4, 3, rgb32to24),
+-            FUNC(2, 2, rgb16to15),
+-            FUNC(2, 2, rgb12tobgr12),
+-            FUNC(2, 2, rgb15tobgr15),
+-            FUNC(2, 2, rgb15tobgr16),
+-            FUNC(2, 3, rgb15tobgr24),
+-            FUNC(2, 4, rgb15tobgr32),
+-            FUNC(2, 2, rgb16tobgr15),
+-            FUNC(2, 2, rgb16tobgr16),
+-            FUNC(2, 3, rgb16tobgr24),
+-            FUNC(2, 4, rgb16tobgr32),
+-            FUNC(3, 2, rgb24tobgr15),
+-            FUNC(3, 2, rgb24tobgr16),
+-            FUNC(3, 3, rgb24tobgr24),
+-            FUNC(3, 4, rgb24tobgr32),
+-            FUNC(4, 2, rgb32tobgr15),
+-            FUNC(4, 2, rgb32tobgr16),
+-            FUNC(4, 3, rgb32tobgr24),
+-            FUNC(4, 4, shuffle_bytes_2103), /* rgb32tobgr32 */
+-            FUNC(6, 6, rgb48tobgr48_nobswap),
+-            FUNC(6, 6, rgb48tobgr48_bswap),
+-            FUNC(8, 6, rgb64to48_nobswap),
+-            FUNC(8, 6, rgb64to48_bswap),
+-            FUNC(8, 6, rgb64tobgr48_nobswap),
+-            FUNC(8, 6, rgb64tobgr48_bswap),
+-            FUNC(0, 0, NULL)
++            FUNC(2, 2, 4, 4, rgb12to15),
++            FUNC(2, 2, 2, 2, rgb15to16),
++            FUNC(2, 3, 4, 4, rgb15to24),
++            FUNC(2, 4, 4, 1, rgb15to32),
++            FUNC(2, 3, 4, 4, rgb16to24),
++            FUNC(2, 4, 4, 1, rgb16to32),
++            FUNC(3, 2, 4, 4, rgb24to15),
++            FUNC(3, 2, 4, 4, rgb24to16),
++            FUNC(3, 4, 4, 1, rgb24to32),
++            FUNC(4, 2, 1, 4, rgb32to15),
++            FUNC(4, 2, 1, 4, rgb32to16),
++            FUNC(4, 3, 1, 4, rgb32to24),
++            FUNC(2, 2, 2, 2, rgb16to15),
++            FUNC(2, 2, 4, 4, rgb12tobgr12),
++            FUNC(2, 2, 4, 4, rgb15tobgr15),
++            FUNC(2, 2, 4, 4, rgb15tobgr16),
++            FUNC(2, 3, 4, 4, rgb15tobgr24),
++            FUNC(2, 4, 4, 1, rgb15tobgr32),
++            FUNC(2, 2, 4, 4, rgb16tobgr15),
++            FUNC(2, 2, 4, 4, rgb16tobgr16),
++            FUNC(2, 3, 4, 4, rgb16tobgr24),
++            FUNC(2, 4, 4, 1, rgb16tobgr32),
++            FUNC(3, 2, 4, 4, rgb24tobgr15),
++            FUNC(3, 2, 4, 4, rgb24tobgr16),
++            FUNC(3, 3, 4, 4, rgb24tobgr24),
++            FUNC(3, 4, 4, 1, rgb24tobgr32),
++            FUNC(4, 2, 1, 4, rgb32tobgr15),
++            FUNC(4, 2, 1, 4, rgb32tobgr16),
++            FUNC(4, 3, 1, 4, rgb32tobgr24),
++            FUNC(4, 4, 4, 4, shuffle_bytes_2103), /* rgb32tobgr32 */
++            FUNC(6, 6, 4, 4, rgb48tobgr48_nobswap),
++            FUNC(6, 6, 4, 4, rgb48tobgr48_bswap),
++            FUNC(8, 6, 4, 4, rgb64to48_nobswap),
++            FUNC(8, 6, 4, 4, rgb64to48_bswap),
++            FUNC(8, 6, 4, 4, rgb64tobgr48_nobswap),
++            FUNC(8, 6, 4, 4, rgb64tobgr48_bswap),
++            FUNC(0, 0, 0, 0, NULL)
+         };
+         int width;
+         int failed = 0;
+@@ -109,11 +111,11 @@ int main(int argc, char **argv)
+ 
+         for (width = 63; width > 0; width--) {
+             int dstOffset;
+-            for (dstOffset = 128; dstOffset < 196; dstOffset += 4) {
++            for (dstOffset = 128; dstOffset < 196; dstOffset += func_info[funcNum].dst_step) {
+                 int srcOffset;
+                 memset(dstBuffer, dstByte, SIZE);
+ 
+-                for (srcOffset = 128; srcOffset < 196; srcOffset += 4) {
++                for (srcOffset = 128; srcOffset < 196; srcOffset += func_info[funcNum].src_step) {
+                     uint8_t *src     = srcBuffer + srcOffset;
+                     uint8_t *dst     = dstBuffer + dstOffset;
+                     const char *name = NULL;
+diff --git a/libswscale/x86/rgb2rgb.c b/libswscale/x86/rgb2rgb.c
+index aecdaf7a69..1ebc7e5d32 100644
+--- a/libswscale/x86/rgb2rgb.c
++++ b/libswscale/x86/rgb2rgb.c
+@@ -31,6 +31,7 @@
+ #include "libavutil/x86/cpu.h"
+ #include "libavutil/cpu.h"
+ #include "libavutil/bswap.h"
++#include "libavutil/intreadwrite.h"
+ #include "libavutil/mem_internal.h"
+ 
+ #include "libswscale/rgb2rgb.h"
+@@ -242,14 +243,14 @@ static inline void rgb15to16_mmxext(const uint8_t *src, uint8_t *dst, int src_si
+     __asm__ volatile(EMMS:::"memory");
+     mm_end = end - 3;
+     while (s < mm_end) {
+-        register unsigned x= *((const uint32_t *)s);
+-        *((uint32_t *)d) = (x&0x7FFF7FFF) + (x&0x7FE07FE0);
+-        d+=4;
+-        s+=4;
++        uint32_t x = AV_RN32(s);
++        AV_WN32(d, (x & 0x7FFF7FFF) + (x & 0x7FE07FE0));
++        d += 4;
++        s += 4;
+     }
+     if (s < end) {
+-        register unsigned short x= *((const uint16_t *)s);
+-        *((uint16_t *)d) = (x&0x7FFF) + (x&0x7FE0);
++        uint16_t x = AV_RN16(s);
++        AV_WN16(d, (x & 0x7FFF) + (x & 0x7FE0));
+     }
+ }
+ 
+@@ -290,14 +291,14 @@ static inline void rgb16to15_mmxext(const uint8_t *src, uint8_t *dst, int src_si
+     __asm__ volatile(EMMS:::"memory");
+     mm_end = end - 3;
+     while (s < mm_end) {
+-        register uint32_t x= *((const uint32_t*)s);
+-        *((uint32_t *)d) = ((x>>1)&0x7FE07FE0) | (x&0x001F001F);
+-        s+=4;
+-        d+=4;
++        uint32_t x = AV_RN32(s);
++        AV_WN32(d, ((x >> 1) & 0x7FE07FE0) | (x & 0x001F001F));
++        s += 4;
++        d += 4;
+     }
+     if (s < end) {
+-        register uint16_t x= *((const uint16_t*)s);
+-        *((uint16_t *)d) = ((x>>1)&0x7FE0) | (x&0x001F);
++        uint16_t x = AV_RN16(s);
++        AV_WN16(d, ((x >> 1) & 0x7FE0) | (x & 0x001F));
+     }
+ }
+ 
+@@ -346,7 +347,7 @@ static inline void rgb32to16_mmxext(const uint8_t *src, uint8_t *dst, int src_si
+     __asm__ volatile(SFENCE:::"memory");
+     __asm__ volatile(EMMS:::"memory");
+     while (s < end) {
+-        register int rgb = *(const uint32_t*)s; s += 4;
++        uint32_t rgb = AV_RN32(s); s += 4;
+         *d++ = ((rgb&0xFF)>>3) + ((rgb&0xFC00)>>5) + ((rgb&0xF80000)>>8);
+     }
+ }
+@@ -401,7 +402,7 @@ static inline void rgb32tobgr16_mmxext(const uint8_t *src, uint8_t *dst, int src
+     __asm__ volatile(SFENCE:::"memory");
+     __asm__ volatile(EMMS:::"memory");
+     while (s < end) {
+-        register int rgb = *(const uint32_t*)s; s += 4;
++        uint32_t rgb = AV_RN32(s); s += 4;
+         *d++ = ((rgb&0xF8)<<8) + ((rgb&0xFC00)>>5) + ((rgb&0xF80000)>>19);
+     }
+ }
+@@ -451,7 +452,7 @@ static inline void rgb32to15_mmxext(const uint8_t *src, uint8_t *dst, int src_si
+     __asm__ volatile(SFENCE:::"memory");
+     __asm__ volatile(EMMS:::"memory");
+     while (s < end) {
+-        register int rgb = *(const uint32_t*)s; s += 4;
++        uint32_t rgb = AV_RN32(s); s += 4;
+         *d++ = ((rgb&0xFF)>>3) + ((rgb&0xF800)>>6) + ((rgb&0xF80000)>>9);
+     }
+ }
+@@ -506,7 +507,7 @@ static inline void rgb32tobgr15_mmxext(const uint8_t *src, uint8_t *dst, int src
+     __asm__ volatile(SFENCE:::"memory");
+     __asm__ volatile(EMMS:::"memory");
+     while (s < end) {
+-        register int rgb = *(const uint32_t*)s; s += 4;
++        uint32_t rgb = AV_RN32(s); s += 4;
+         *d++ = ((rgb&0xF8)<<7) + ((rgb&0xF800)>>6) + ((rgb&0xF80000)>>19);
+     }
+ }
+diff --git a/tests/fate/libswscale.mak b/tests/fate/libswscale.mak
+index 4025e07b99..08ad92289d 100644
+--- a/tests/fate/libswscale.mak
++++ b/tests/fate/libswscale.mak
+@@ -63,6 +63,21 @@ $(FATE_SWS_YUV2RGB_ODD): CMD = framecrc -lavfi testsrc2=s=40x8:r=1,format=$(SRC_
+ fate-sws-yuv2rgb-odd: $(FATE_SWS_YUV2RGB_ODD)
+ 
+ ifeq ($(CONFIG_UNSTABLE),yes)
++# Alternate 32-bit RGB (ABGR/ARGB) to 15/16-bit RGB unscaled conversions.
++FATE_SWS_ALT32_TO_RGB16 = fate-sws-alt32-abgr-rgb565le \
++                          fate-sws-alt32-abgr-bgr565le \
++                          fate-sws-alt32-abgr-rgb555le \
++                          fate-sws-alt32-abgr-bgr555le \
++                          fate-sws-alt32-argb-rgb565le \
++                          fate-sws-alt32-argb-bgr565le \
++                          fate-sws-alt32-argb-rgb555le \
++                          fate-sws-alt32-argb-bgr555le
++FATE_LIBSWSCALE_FFMPEG-$(call FILTERFRAMECRC, RGBTESTSRC SCALE FORMAT) += $(FATE_SWS_ALT32_TO_RGB16)
++$(FATE_SWS_ALT32_TO_RGB16): SRC_FMT = $(word 4,$(subst -, ,$(@)))
++$(FATE_SWS_ALT32_TO_RGB16): DST_FMT = $(word 5,$(subst -, ,$(@)))
++$(FATE_SWS_ALT32_TO_RGB16): CMD = framecrc -lavfi rgbtestsrc=s=16x4:r=1,format=$(SRC_FMT),scale=flags=neighbor+bitexact,format=$(DST_FMT) -frames:v 1
++fate-sws-alt32-to-rgb16: $(FATE_SWS_ALT32_TO_RGB16)
++
+ SWS_UNSTABLE_BACKENDS-yes                            += c memcpy
+ ifeq ($(ARCH_X86_64),yes)
+ SWS_UNSTABLE_BACKENDS-$(HAVE_X86ASM)                 += x86
+diff --git a/tests/ref/fate/sws-alt32-abgr-bgr555le b/tests/ref/fate/sws-alt32-abgr-bgr555le
+new file mode 100644
+index 0000000000..c883217de5
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-abgr-bgr555le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0xf1ef0bb8
+diff --git a/tests/ref/fate/sws-alt32-abgr-bgr565le b/tests/ref/fate/sws-alt32-abgr-bgr565le
+new file mode 100644
+index 0000000000..557b5183ad
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-abgr-bgr565le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0xc1ff0d98
+diff --git a/tests/ref/fate/sws-alt32-abgr-rgb555le b/tests/ref/fate/sws-alt32-abgr-rgb555le
+new file mode 100644
+index 0000000000..415188eefd
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-abgr-rgb555le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0xd02d0e88
+diff --git a/tests/ref/fate/sws-alt32-abgr-rgb565le b/tests/ref/fate/sws-alt32-abgr-rgb565le
+new file mode 100644
+index 0000000000..97ac3479b4
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-abgr-rgb565le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0x1f2a1428
+diff --git a/tests/ref/fate/sws-alt32-argb-bgr555le b/tests/ref/fate/sws-alt32-argb-bgr555le
+new file mode 100644
+index 0000000000..c883217de5
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-argb-bgr555le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0xf1ef0bb8
+diff --git a/tests/ref/fate/sws-alt32-argb-bgr565le b/tests/ref/fate/sws-alt32-argb-bgr565le
+new file mode 100644
+index 0000000000..557b5183ad
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-argb-bgr565le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0xc1ff0d98
+diff --git a/tests/ref/fate/sws-alt32-argb-rgb555le b/tests/ref/fate/sws-alt32-argb-rgb555le
+new file mode 100644
+index 0000000000..415188eefd
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-argb-rgb555le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0xd02d0e88
+diff --git a/tests/ref/fate/sws-alt32-argb-rgb565le b/tests/ref/fate/sws-alt32-argb-rgb565le
+new file mode 100644
+index 0000000000..97ac3479b4
+--- /dev/null
++++ b/tests/ref/fate/sws-alt32-argb-rgb565le
+@@ -0,0 +1,6 @@
++#tb 0: 1/1
++#media_type 0: video
++#codec_id 0: rawvideo
++#dimensions 0: 16x4
++#sar 0: 1/1
++0,          0,          0,        1,      128, 0x1f2a1428
