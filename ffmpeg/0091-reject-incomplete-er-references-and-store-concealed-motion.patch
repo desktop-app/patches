@@ -1,0 +1,56 @@
+Subject: Reject incomplete ER references and store concealed motion
+From: hyena <25s103191@stu.hit.edu.cn>
+Date: Wed, 30 Dec 2026 04:40:42 -0800
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/9287da694d50b9d70b1255febf0c183bd6c063d8
+Backport to release/9.1.
+
+diff --git a/libavcodec/h264dec.c b/libavcodec/h264dec.c
+index 43032ff8d1..278ffa4b89 100644
+--- a/libavcodec/h264dec.c
++++ b/libavcodec/h264dec.c
+@@ -97,6 +97,9 @@ static void h264_er_decode_mb(void *opaque, int ref, int mv_dir, int mv_type,
+     fill_rectangle(&sl->ref_cache[0][scan8[0]], 4, 4, 8, ref, 1);
+     fill_rectangle(sl->mv_cache[0][scan8[0]], 4, 4, 8,
+                    pack16to32((*mv)[0][0][0], (*mv)[0][0][1]), 4);
++    fill_rectangle(&h->cur_pic.motion_val[0][4 * mb_x + 4 * mb_y * h->b_stride],
++                   4, 4, h->b_stride,
++                   pack16to32((*mv)[0][0][0], (*mv)[0][0][1]), 4);
+     sl->mb_mbaff =
+     sl->mb_field_decoding_flag = 0;
+     ff_h264_hl_decode_mb(h, &h->slice_ctx[0]);
+@@ -867,7 +870,7 @@ end:
+         !ff_decode_skip_all_pixels(h->avctx)) {
+ 
+         H264SliceContext *sl = h->slice_ctx;
+-        int use_last_pic = h->last_pic_for_ec.f->buf[0] && !sl->ref_count[0];
++        int use_last_pic = (h->last_pic_for_ec.reference & 3) == 3 && !sl->ref_count[0];
+         int decode_error_flags = 0;
+ 
+         ff_h264_set_erpic(&h->er.cur_pic, h->cur_pic_ptr);
+diff --git a/tests/ref/fate/h264-data-partitioning-cip-strict b/tests/ref/fate/h264-data-partitioning-cip-strict
+index 73e882dedc..09b49469bd 100644
+--- a/tests/ref/fate/h264-data-partitioning-cip-strict
++++ b/tests/ref/fate/h264-data-partitioning-cip-strict
+@@ -4,12 +4,12 @@
+ #dimensions 0: 176x144
+ #sar 0: 0/1
+ 0,          0,          0,        1,    38016, 0x1b6c95f8
+-0,          1,          1,        1,    38016, 0xd3d595d5
+-0,          2,          2,        1,    38016, 0xea00960e
+-0,          3,          3,        1,    38016, 0x9420960e
+-0,          4,          4,        1,    38016, 0x79df960c
+-0,          5,          5,        1,    38016, 0x76dc960b
+-0,          6,          6,        1,    38016, 0x304b960b
+-0,          7,          7,        1,    38016, 0x08ee960b
+-0,          8,          8,        1,    38016, 0xf5a295cc
+-0,          9,          9,        1,    38016, 0xf7b595cc
++0,          1,          1,        1,    38016, 0x1b6c95f8
++0,          2,          2,        1,    38016, 0xd2579638
++0,          3,          3,        1,    38016, 0xd2579638
++0,          4,          4,        1,    38016, 0xd2579638
++0,          5,          5,        1,    38016, 0xd2579638
++0,          6,          6,        1,    38016, 0xd2579638
++0,          7,          7,        1,    38016, 0xd2579638
++0,          8,          8,        1,    38016, 0xeb0395f8
++0,          9,          9,        1,    38016, 0xeb0395f8
