@@ -1,0 +1,20 @@
+Subject: Report the end of a decoded row to the other slice threads
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 08:48:18 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/8c24ee3d6ff823f4d809775a1dbda2d7ab3d05ed
+Backport to release/9.1.
+
+diff --git a/libavcodec/vp8.c b/libavcodec/vp8.c
+index 70bc85b907..dd5007b883 100644
+--- a/libavcodec/vp8.c
++++ b/libavcodec/vp8.c
+@@ -2511,7 +2511,7 @@ static av_always_inline int decode_mb_row_no_filter(AVCodecContext *avctx, void
+         td->mv_bounds.mv_min.x -= 64;
+         td->mv_bounds.mv_max.x -= 64;
+ 
+-        if (mb_x == s->mb_width + 1) {
++        if (mb_x == s->mb_width - 1) {
+             update_pos(td, mb_y, s->mb_width + 3);
+         } else {
+             update_pos(td, mb_y, mb_x);
