@@ -1,0 +1,20 @@
+Subject: Validate packet_size when frames_per_packet is 0
+From: hyc-alt <hyc-alt@noreply.code.ffmpeg.org>
+Date: Fri, 18 Dec 2026 12:02:04 +0800
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/0c6c4a104333388c2126a4ffc17ccc823439a4ff
+Backport to release/9.1.
+
+diff --git a/libavformat/oggparsespeex.c b/libavformat/oggparsespeex.c
+index 0a4b32de15..10f930ad41 100644
+--- a/libavformat/oggparsespeex.c
++++ b/libavformat/oggparsespeex.c
+@@ -81,7 +81,7 @@ static int speex_header(AVFormatContext *s, int idx) {
+         frames_per_packet  = AV_RL32(p + 64);
+         if (spxp->packet_size < 0 ||
+             frames_per_packet < 0 ||
+-            spxp->packet_size * (int64_t)frames_per_packet > INT32_MAX / 256) {
++            spxp->packet_size * (int64_t)FFMAX(frames_per_packet, 1) > INT32_MAX / 256) {
+             av_log(s, AV_LOG_ERROR, "invalid packet_size, frames_per_packet %d %d\n", spxp->packet_size, frames_per_packet);
+             spxp->packet_size = 0;
+             return AVERROR_INVALIDDATA;
