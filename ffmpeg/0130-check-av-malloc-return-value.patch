@@ -1,0 +1,20 @@
+Subject: Check av_malloc() return value
+From: Jiasheng Jiang <jiashengjiangcool@gmail.com>
+Date: Thu, 31 Dec 2026 13:25:20 -0500
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/c6fb622a103b2fa29f2b8535a23d11b9c5da9ca0
+Backport to release/9.1.
+
+diff --git a/libavformat/oggdec.c b/libavformat/oggdec.c
+index 5edca4631f..d07c147f55 100644
+--- a/libavformat/oggdec.c
++++ b/libavformat/oggdec.c
+@@ -406,6 +406,8 @@ static int ogg_read_page(AVFormatContext *s, int *sid, int probing)
+         readout_buf = os->buf + os->bufpos;
+     } else {
+         readout_buf = av_malloc(size);
++        if (!readout_buf)
++            return AVERROR(ENOMEM);
+     }
+ 
+     ret = avio_read(bc, readout_buf, size);
