@@ -1,0 +1,24 @@
+Subject: Keep the synthesis filterbank offset inside the buffer when the downsampling changes
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 10:31:41 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/4ed0aaec95fdafbc7afbac2906dcde28ebd7caa5
+Backport to release/9.1.
+
+diff --git a/libavcodec/aacsbr_template.c b/libavcodec/aacsbr_template.c
+index f398d79a61..924a943379 100644
+--- a/libavcodec/aacsbr_template.c
++++ b/libavcodec/aacsbr_template.c
+@@ -1440,10 +1440,10 @@ static void sbr_qmf_synthesis(AVTXContext *mdct, av_tx_fn mdct_fn,
+     int i, n;
+     const INTFLOAT *sbr_qmf_window = div ? sbr_qmf_window_ds : sbr_qmf_window_us;
+     const int step = 128 >> div;
++    const int saved_samples = (1280 - 128) >> div;
+     INTFLOAT *v;
+     for (i = 0; i < numTimeSlots*2; i++) {
+-        if (*v_off < step) {
+-            int saved_samples = (1280 - 128) >> div;
++        if (*v_off < step || *v_off > SBR_SYNTHESIS_BUF_SIZE - saved_samples) {
+             memcpy(&v0[SBR_SYNTHESIS_BUF_SIZE - saved_samples], v0, saved_samples * sizeof(INTFLOAT));
+             *v_off = SBR_SYNTHESIS_BUF_SIZE - saved_samples - step;
+         } else {
