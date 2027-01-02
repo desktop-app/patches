@@ -1,0 +1,20 @@
+Subject: Do not parse the USAC configuration in the fixed point decoder
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 10:31:39 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/e01d12e3086a23b75a12ddcc70e49069504d7ef8
+Backport to release/9.1.
+
+diff --git a/libavcodec/aac/aacdec_usac.c b/libavcodec/aac/aacdec_usac.c
+index 67fd92c113..d2a1999d2b 100644
+--- a/libavcodec/aac/aacdec_usac.c
++++ b/libavcodec/aac/aacdec_usac.c
+@@ -568,7 +568,7 @@ int ff_aac_usac_config_decode(AACDecContext *ac, AVCodecContext *avctx,
+     int nb_elements = 0;
+     uint8_t layout_map[MAX_ELEM_ID*4][3] = { 0 };
+ 
+-    if (!ac)
++    if (!ac || ac->is_fixed)
+         return AVERROR_PATCHWELCOME;
+ 
+     for (int i = 0; i < usac->nb_elems; i++)
