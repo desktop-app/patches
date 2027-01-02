@@ -3,18 +3,15 @@ From: Michael Niedermayer <michael@niedermayer.cc>
 Date: Sat, 21 Nov 2026 07:10:52 +0100
 
 Upstream: https://github.com/FFmpeg/FFmpeg/commit/16d32b4996fa4b504e6ee0525df2a341c998d5e3
-Backport to release/8.1, which does not have it as of ffe6cbcbb3; the
-change is the same, on the older decode_slice_data(). A PPS of any profile
-could enable current picture referencing, which put the frame being
-decoded into its own reference list and hung the frame threads.
+Backport to release/9.1 after the hardware and skip-pixel paths.
 
 diff --git a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
-index c7210e32e0..7bdeafb368 100644
+index ce76546af0..168cd5f675 100644
 --- a/libavcodec/hevc/hevcdec.c
 +++ b/libavcodec/hevc/hevcdec.c
-@@ -3053,7 +3053,7 @@ static int decode_slice_data(HEVCContext *s, const HEVCLayerContext *l,
-     if (s->avctx->hwaccel)
-         return FF_HW_CALL(s->avctx, decode_slice, nal->raw_data, nal->raw_size);
+@@ -3214,7 +3214,7 @@ static int decode_slice_data(HEVCContext *s, const HEVCLayerContext *l,
+     if (ff_decode_skip_all_pixels(s->avctx))
+         return 0;
  
 -    if (s->avctx->profile == AV_PROFILE_HEVC_SCC) {
 +    if (s->avctx->profile == AV_PROFILE_HEVC_SCC || pps->pps_curr_pic_ref_enabled_flag) {

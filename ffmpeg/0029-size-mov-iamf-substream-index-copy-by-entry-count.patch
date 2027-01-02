@@ -6,18 +6,18 @@ add_index_entry() fails while the entries and their count stay, so a
 substream got the full entry count over a one-byte array.
 
 diff --git a/libavformat/mov.c b/libavformat/mov.c
-index 99ca9c178c..b6f1239f36 100644
+index f719b3accc..6f8b38e6fe 100644
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
-@@ -5178,6 +5178,7 @@ static int mov_update_iamf_streams(MOVContext *c, const AVStream *st)
+@@ -5532,6 +5532,7 @@ static int mov_update_iamf_streams(MOVContext *c, const AVStream *st)
  
-         for (int j = 0; j < stg->nb_streams; j++) {
+         for (int j = 0; j < stg->nb_entries; j++) {
              const FFStream *sti = cffstream(st);
 +            const size_t index_size = sti->nb_index_entries * sizeof(*sti->index_entries);
-             AVStream *out = stg->streams[j];
-             FFStream *out_sti = ffstream(stg->streams[j]);
+             AVStream *out = stg->entries[j]->stream;
+             FFStream *out_sti = ffstream(stg->entries[j]->stream);
  
-@@ -5193,15 +5194,15 @@ static int mov_update_iamf_streams(MOVContext *c, const AVStream *st)
+@@ -5547,15 +5548,15 @@ static int mov_update_iamf_streams(MOVContext *c, const AVStream *st)
              out->discard             = st->discard;
  
              av_assert0(!out_sti->index_entries);
