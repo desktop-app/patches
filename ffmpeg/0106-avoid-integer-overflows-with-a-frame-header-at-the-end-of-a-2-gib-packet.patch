@@ -1,0 +1,33 @@
+Subject: Avoid integer overflows with a frame header at the end of a 2 GiB packet
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 10:31:42 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/3d910339884bb96c07a1537c37f2071da0a728dc
+Backport to release/9.1.
+
+diff --git a/libavcodec/aac_ac3_parser.c b/libavcodec/aac_ac3_parser.c
+index 51c801214c..edbb7132fd 100644
+--- a/libavcodec/aac_ac3_parser.c
++++ b/libavcodec/aac_ac3_parser.c
+@@ -66,7 +66,7 @@ get_next:
+                     s->state=0;
+                     i-= s->header_size -1;
+                     s->remaining_size = len;
+-                    if(!new_frame_start || pc->index+i<=0){
++                    if(!new_frame_start || (int64_t)pc->index+i<=0){
+                         s->remaining_size += i;
+                         goto get_next;
+                     }
+diff --git a/libavcodec/aac_ac3_parser.h b/libavcodec/aac_ac3_parser.h
+index e3259d1841..f2f04be2f2 100644
+--- a/libavcodec/aac_ac3_parser.h
++++ b/libavcodec/aac_ac3_parser.h
+@@ -34,7 +34,7 @@ typedef struct AACAC3ParseContext {
+     int (*sync)(uint64_t state, int *need_next_header, int *new_frame_start);
+ 
+     const AVCRC *crc_ctx;
+-    int remaining_size;
++    int64_t remaining_size;
+     uint64_t state;
+ 
+     int need_next_header;
