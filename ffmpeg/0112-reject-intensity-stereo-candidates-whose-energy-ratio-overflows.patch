@@ -1,0 +1,20 @@
+Subject: Reject intensity stereo candidates whose energy ratio overflows
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Tue, 8 Dec 2026 02:33:34 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/a2364fbe4dc58ae33fb250bbc955ff6d3b487bba
+Backport to release/9.1.
+
+diff --git a/libavcodec/aacenc_is.c b/libavcodec/aacenc_is.c
+index 1446099820..7ca10785cf 100644
+--- a/libavcodec/aacenc_is.c
++++ b/libavcodec/aacenc_is.c
+@@ -56,7 +56,7 @@ static struct AACISError aac_is_encoding_err(AACEncContext *s, ChannelElement *c
+     float dist1 = 0.0f, dist2 = 0.0f;
+     struct AACISError is_error = {0};
+ 
+-    if (ener01 <= 0 || ener0 <= 0) {
++    if (ener01 <= 0 || ener0 <= 0 || !isfinite(ener0 / ener01)) {
+         is_error.pass = 0;
+         return is_error;
+     }
