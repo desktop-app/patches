@@ -1,0 +1,32 @@
+Subject: Copy only the requested width in the aligned SAO copy
+From: Kacper Michajłow <kasper93@gmail.com>
+Date: Sun, 1 Nov 2026 11:50:50 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/bb18a56c460ce1b26ff62147f4d00b9e48c875d0
+Backport to release/9.1.
+
+diff --git a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
+index a4f1b24db7..c2ece802aa 100644
+--- a/libavcodec/hevc/filter.c
++++ b/libavcodec/hevc/filter.c
+@@ -148,7 +148,7 @@ static void copy_CTB(uint8_t *dst, const uint8_t *src, int width, int height,
+ {
+     int i, j;
+ 
+-    if (((intptr_t)dst | (intptr_t)src | stride_dst | stride_src) & 15) {
++    if (((intptr_t)dst | (intptr_t)src | stride_dst | stride_src) & 15 || width < 16) {
+         for (i = 0; i < height; i++) {
+             for (j = 0; j < width - 7; j+=8)
+                 AV_COPY64U(dst+j, src+j);
+@@ -168,8 +168,10 @@ static void copy_CTB(uint8_t *dst, const uint8_t *src, int width, int height,
+         }
+     } else {
+         for (i = 0; i < height; i++) {
+-            for (j = 0; j < width; j+=16)
++            for (j = 0; j < width - 15; j+=16)
+                 AV_COPY128(dst+j, src+j);
++            if (width & 15)
++                AV_COPY128U(dst + width - 16, src + width - 16);
+             dst += stride_dst;
+             src += stride_src;
+         }
