@@ -1,0 +1,34 @@
+Subject: Fail seeking on a stream without Ogg stream
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Fri, 11 Dec 2026 14:14:21 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/20cc2b7149768eb69387d217426d98b5ecd1b815
+Backport to release/9.1. Validate the stream in ogg_read_seek before computing its address.
+
+diff --git a/libavformat/oggdec.c b/libavformat/oggdec.c
+index 4470477f69..a7430bf66f 100644
+--- a/libavformat/oggdec.c
++++ b/libavformat/oggdec.c
+@@ -29,7 +29,6 @@
+  */
+ 
+ #include <stdio.h>
+-#include "libavutil/avassert.h"
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/mem.h"
+ #include "avio_internal.h"
+@@ -965,10 +964,12 @@ static int ogg_read_seek(AVFormatContext *s, int stream_index,
+                          int64_t timestamp, int flags)
+ {
+     struct ogg *ogg       = s->priv_data;
+-    struct ogg_stream *os = ogg->streams + stream_index;
++    struct ogg_stream *os;
+     int ret;
+ 
+-    av_assert0(stream_index < ogg->nstreams);
++    if (stream_index >= ogg->nstreams)
++        return AVERROR(EINVAL);
++    os = ogg->streams + stream_index;
+     // Ensure everything is reset even when seeking via
+     // the generated index.
+     ogg_reset(s);
