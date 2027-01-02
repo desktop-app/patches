@@ -1,0 +1,16 @@
+Subject: Reset the Ogg header state on parsing failure
+
+Chromium: https://chromium.googlesource.com/chromium/third_party/ffmpeg/+/69fcec9338cdd9f1c48ee80851c2edbb337328b7
+
+diff --git a/libavformat/oggdec.c b/libavformat/oggdec.c
+index 1c3e7eec6c..4470477f69 100644
+--- a/libavformat/oggdec.c
++++ b/libavformat/oggdec.c
+@@ -761,6 +761,7 @@ static int ogg_read_header(AVFormatContext *s)
+         if (ogg->streams[i].header < 0) {
+             av_log(s, AV_LOG_ERROR, "Header parsing failed for stream %d\n", i);
+             ogg->streams[i].codec = NULL;
++            ogg->streams[i].header = 0;
+             av_freep(&ogg->streams[i].private);
+         } else if (os->codec && os->nb_header < os->codec->nb_header) {
+             av_log(s, AV_LOG_WARNING,
