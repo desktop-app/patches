@@ -1,0 +1,23 @@
+Subject: Do not configure the output again for every frame
+From: Michael Niedermayer <michael@niedermayer.cc>
+Date: Sat, 28 Nov 2026 10:31:41 +0100
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/272b13ddf9d203682f24dcd5d8cf309fa9dcae2c
+Backport to release/9.1.
+
+diff --git a/libavcodec/aac/aacdec_usac.c b/libavcodec/aac/aacdec_usac.c
+index d2a1999d2b..b4d455834d 100644
+--- a/libavcodec/aac/aacdec_usac.c
++++ b/libavcodec/aac/aacdec_usac.c
+@@ -2117,11 +2117,6 @@ int ff_aac_usac_decode_frame(AVCodecContext *avctx, AACDecContext *ac,
+         ratio_dec = 1;
+     }
+ 
+-    ret = ff_aac_output_configure(ac, ac->oc[1].layout_map, ac->oc[1].layout_map_tags,
+-                                  ac->oc[1].status, 0);
+-    if (ret < 0)
+-        return ret;
+-
+     ac->avctx->profile = AV_PROFILE_AAC_USAC;
+ 
+     indep_flag = get_bits1(gb);
