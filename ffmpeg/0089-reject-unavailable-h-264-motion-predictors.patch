@@ -1,0 +1,130 @@
+Subject: Reject unavailable H.264 motion predictors
+From: hyena <25s103191@stu.hit.edu.cn>
+Date: Wed, 30 Dec 2026 03:45:17 -0800
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/a44b8c1a463c88fdab658a3a734431c5435f4b8f
+Backport to release/9.1.
+
+diff --git a/libavcodec/error_resilience.c b/libavcodec/error_resilience.c
+index 166fe4dd7f..ec71009984 100644
+--- a/libavcodec/error_resilience.c
++++ b/libavcodec/error_resilience.c
+@@ -253,6 +253,17 @@ fail:
+     av_freep(&dist);
+ }
+ 
++/* For H.264, blocks without usable list-0 motion can retain stale data from
++ * buffer reuse; other codecs always report the motion as usable. */
++static int has_forward_mv(const ERContext *s, const ERPicture *pic,
++                          int mb_xy, int block)
++{
++    return s->avctx->codec_id != AV_CODEC_ID_H264 ||
++           (!IS_INTRA(pic->mb_type[mb_xy]) &&
++            (pic->mb_type[mb_xy] & MB_TYPE_L0) &&
++            pic->ref_index[0][4 * mb_xy + block] >= 0);
++}
++
+ /**
+  * simple horizontal deblocking filter used for error resilience
+  * @param w     width in 8 pixel blocks
+@@ -424,6 +435,20 @@ static void await_h264_reference(const ERContext *s, int row)
+     }
+ }
+ 
++/* Return list-0 motion and ref, or a zero vector with *ref = -1 if unusable. */
++static void get_mv_predictor(const ERContext *s, const ERPicture *pic,
++                             int mb_xy, int mot_index, int mv[2], int *ref)
++{
++    if (has_forward_mv(s, pic, mb_xy, 0)) {
++        mv[0] = pic->motion_val[0][mot_index][0];
++        mv[1] = pic->motion_val[0][mot_index][1];
++        *ref  = pic->ref_index[0][4 * mb_xy];
++    } else {
++        mv[0] = mv[1] = 0;
++        *ref = -1;
++    }
++}
++
+ static void guess_mv(ERContext *s)
+ {
+     int (*blocklist)[2], (*next_blocklist)[2];
+@@ -471,9 +496,12 @@ static void guess_mv(ERContext *s)
+             const int mb_y= mb_xy / s->mb_stride;
+             const int mb_x= mb_xy % s->mb_stride;
+             const int mot_index= (mb_x + mb_y*mot_stride) * mot_step;
+-            s->cur_pic.motion_val[0][mot_index][0]= s->last_pic.motion_val[0][mot_index][0];
+-            s->cur_pic.motion_val[0][mot_index][1]= s->last_pic.motion_val[0][mot_index][1];
+-            s->cur_pic.ref_index[0][4*mb_xy]      = s->last_pic.ref_index[0][4*mb_xy];
++            int mv[2], ref;
++
++            get_mv_predictor(s, &s->last_pic, mb_xy, mot_index, mv, &ref);
++            s->cur_pic.motion_val[0][mot_index][0] = mv[0];
++            s->cur_pic.motion_val[0][mot_index][1] = mv[1];
++            s->cur_pic.ref_index[0][4 * mb_xy]     = ref;
+         }
+     }
+ 
+@@ -560,39 +588,27 @@ static void guess_mv(ERContext *s)
+                 mot_index  = (mb_x + mb_y * mot_stride) * mot_step;
+ 
+                 if (mb_x > 0 && fixed[mb_xy - 1] > 1) {
+-                    mv_predictor[pred_count][0] =
+-                        s->cur_pic.motion_val[0][mot_index - mot_step][0];
+-                    mv_predictor[pred_count][1] =
+-                        s->cur_pic.motion_val[0][mot_index - mot_step][1];
+-                    ref[pred_count] =
+-                        s->cur_pic.ref_index[0][4 * (mb_xy - 1)];
++                    get_mv_predictor(s, &s->cur_pic, mb_xy - 1,
++                                     mot_index - mot_step,
++                                     mv_predictor[pred_count], &ref[pred_count]);
+                     pred_count++;
+                 }
+                 if (mb_x + 1 < mb_width && fixed[mb_xy + 1] > 1) {
+-                    mv_predictor[pred_count][0] =
+-                        s->cur_pic.motion_val[0][mot_index + mot_step][0];
+-                    mv_predictor[pred_count][1] =
+-                        s->cur_pic.motion_val[0][mot_index + mot_step][1];
+-                    ref[pred_count] =
+-                        s->cur_pic.ref_index[0][4 * (mb_xy + 1)];
++                    get_mv_predictor(s, &s->cur_pic, mb_xy + 1,
++                                     mot_index + mot_step,
++                                     mv_predictor[pred_count], &ref[pred_count]);
+                     pred_count++;
+                 }
+                 if (mb_y > 0 && fixed[mb_xy - mb_stride] > 1) {
+-                    mv_predictor[pred_count][0] =
+-                        s->cur_pic.motion_val[0][mot_index - mot_stride * mot_step][0];
+-                    mv_predictor[pred_count][1] =
+-                        s->cur_pic.motion_val[0][mot_index - mot_stride * mot_step][1];
+-                    ref[pred_count] =
+-                        s->cur_pic.ref_index[0][4 * (mb_xy - s->mb_stride)];
++                    get_mv_predictor(s, &s->cur_pic, mb_xy - mb_stride,
++                                     mot_index - mot_stride * mot_step,
++                                     mv_predictor[pred_count], &ref[pred_count]);
+                     pred_count++;
+                 }
+                 if (mb_y + 1<mb_height && fixed[mb_xy + mb_stride] > 1) {
+-                    mv_predictor[pred_count][0] =
+-                        s->cur_pic.motion_val[0][mot_index + mot_stride * mot_step][0];
+-                    mv_predictor[pred_count][1] =
+-                        s->cur_pic.motion_val[0][mot_index + mot_stride * mot_step][1];
+-                    ref[pred_count] =
+-                        s->cur_pic.ref_index[0][4 * (mb_xy + s->mb_stride)];
++                    get_mv_predictor(s, &s->cur_pic, mb_xy + mb_stride,
++                                     mot_index + mot_stride * mot_step,
++                                     mv_predictor[pred_count], &ref[pred_count]);
+                     pred_count++;
+                 }
+                 if (pred_count == 0)
+diff --git a/tests/ref/fate/h264-slice-error-recovery-cavlc b/tests/ref/fate/h264-slice-error-recovery-cavlc
+index d53fd234ee..7795df23d2 100644
+--- a/tests/ref/fate/h264-slice-error-recovery-cavlc
++++ b/tests/ref/fate/h264-slice-error-recovery-cavlc
+@@ -6,5 +6,5 @@
+ 0,          0,          0,        1,    38016, 0x1c131302
+ 0,          1,          1,        1,    38016, 0x2ac7108d
+ 0,          2,          2,        1,    38016, 0x89480609
+-0,          3,          3,        1,    38016, 0xdfe5fcf2
+-0,          4,          4,        1,    38016, 0x986f2b7e
++0,          3,          3,        1,    38016, 0xc58cf8ca
++0,          4,          4,        1,    38016, 0x07dc2786
