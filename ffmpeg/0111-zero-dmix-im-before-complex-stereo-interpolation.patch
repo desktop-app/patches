@@ -1,0 +1,19 @@
+Subject: Zero dmix_im before complex-stereo interpolation
+From: sgmihai <sgmihai@gmail.com>
+Date: Sun, 20 Dec 2026 04:24:33 +0200
+
+Upstream: https://github.com/FFmpeg/FFmpeg/commit/88fde4b8740c7bc2b9623eca966b72fd12111985
+Backport to release/9.1.
+
+diff --git a/libavcodec/aac/aacdec_usac.c b/libavcodec/aac/aacdec_usac.c
+index b4d455834d..10002ee86d 100644
+--- a/libavcodec/aac/aacdec_usac.c
++++ b/libavcodec/aac/aacdec_usac.c
+@@ -1552,6 +1552,7 @@ static void spectrum_decode(AACDecContext *ac, AACUSACConfig *usac,
+             complex_stereo_downmix_cur(ac, cpe, us->dmix_re);
+             complex_stereo_downmix_prev(ac, cpe, us->prev_dmix_re);
+ 
++            memset(us->dmix_im, 0, sizeof(us->dmix_im));
+             filt = complex_stereo_get_filter(cpe, 0);
+             complex_stereo_interpolate_imag(us->dmix_im, us->dmix_re, filt,
+                                             usac->core_frame_len, 1, 1);
